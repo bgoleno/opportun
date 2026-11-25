@@ -35,6 +35,13 @@ when the milestone's work was merged.
   ends as "no handler registered", as for any kind that is gone
   ([#912](https://github.com/bgoleno/opportun/issues/912); PR
   [#1052](https://github.com/bgoleno/opportun/pull/1052)).
+- **Discovery and companies: two more one-time repairs of data from before the first public version
+  are gone.** One repaired alert-mail leads and one repaired companies' match keys. On a new install
+  neither changed a row, and each cost a job per user. A company with no key is still found by its
+  name. A database older than the first public version needs one start of 0.5.0 first, which does
+  both, and a job of either kind still pending at the upgrade ends as "no handler registered"
+  ([#1034](https://github.com/bgoleno/opportun/issues/1034); PR
+  [#1059](https://github.com/bgoleno/opportun/pull/1059)).
 - **Discovery: dismissing several results at once no longer offers Denied company, which only
   Opportun itself gives.** The server refuses it from a person (400) when one result, several or a
   stage move to Dismissed sends it, and the review queue's bulk dialog offers the same ten reasons
