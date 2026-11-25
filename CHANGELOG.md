@@ -112,6 +112,19 @@ when the milestone's work was merged.
   ([#1044](https://github.com/bgoleno/opportun/issues/1044); PR
   [#1051](https://github.com/bgoleno/opportun/pull/1051)).
 
+### Inbox
+
+- **Inbox: mail that arrives while the day's AI budget is spent, or the provider is out, is
+  classified later by itself.** A message whose classification met a spent budget, a missing key or
+  a refused key, or an outage or an unusable answer after three tries, is kept as waiting. Each hour
+  the server tries the waiting messages of the last 30 days again, newest first, one call at a time,
+  and only while the day's spend on classifying is under half of its budget. A message that failed
+  for another reason is tried once a day. A sender or text you have blocked since is not sent and
+  not tried again. A message rejected or classified meanwhile is left alone. Two columns are added
+  to the messages table on the first boot, on SQLite and Postgres
+  ([#1050](https://github.com/bgoleno/opportun/issues/1050); PR
+  [#1058](https://github.com/bgoleno/opportun/pull/1058)).
+
 ### Sign-in and settings
 
 - **Settings > Jobs counts every job and filters among all of them, not only the 200 most recent.**
