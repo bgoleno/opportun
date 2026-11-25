@@ -32,6 +32,16 @@ when the milestone's work was merged.
   it out. An application already handed off, submitted or given up only moves
   ([#1055](https://github.com/bgoleno/opportun/issues/1055); PR
   [#1061](https://github.com/bgoleno/opportun/pull/1061)).
+- **What you save while a new opportunity from recruiter mail is being filled in is kept.** The
+  details job reads the opportunity again before it writes, and fills only what is still empty: a
+  description, link, location, remote or pay you saved meanwhile is kept, and the timeline note
+  says what was filled, or "Your own description, saved meanwhile, was kept." or "Nothing was
+  filled: the details were there by then." The filled description now counts as the system's own,
+  so a posting check no longer says "You edited this description". A location that would make it
+  another of your opportunities is left out and the rest is written, where the job failed and ended
+  dead
+  ([#1011](https://github.com/bgoleno/opportun/issues/1011); PR
+  [#1065](https://github.com/bgoleno/opportun/pull/1065)).
 
 ### Discovery
 
