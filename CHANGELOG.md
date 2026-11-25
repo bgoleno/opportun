@@ -61,6 +61,14 @@ when the milestone's work was merged.
   written. SQLite is unchanged
   ([#961](https://github.com/bgoleno/opportun/issues/961); PR
   [#1068](https://github.com/bgoleno/opportun/pull/1068)).
+- **Posting check and Find posting: nothing found for a company, title or link you changed is
+  used.** A posting check, Find posting or Re-derive that was under way when you changed the
+  company, title or posting link no longer attaches the old job. The check ends as `needs_review`
+  or `failed` with the timeline note "Posting check stopped: the opportunity changed", naming what
+  changed, and Find posting, a picked row, the confirm and Re-derive answer 409
+  `opportunity_changed` with nothing written. No search is started again by itself
+  ([#892](https://github.com/bgoleno/opportun/issues/892); PR
+  [#1074](https://github.com/bgoleno/opportun/pull/1074)).
 
 ### Discovery
 
