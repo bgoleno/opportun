@@ -9,6 +9,16 @@ when the milestone's work was merged.
 
 ## Unreleased
 
+### Opportunities and posting links
+
+- **An application started while the posting link is being changed is marked as needing another
+  look, or refused with the reason, instead of staying on the old posting unmarked.** Starting an
+  application on an opportunity whose posting link, identity or state changed meanwhile answers 409
+  `posting_changed`, and the Apply page says "This opportunity's posting changed while you were
+  starting the application. Check the posting, then start again." and reads the opportunity again
+  ([#913](https://github.com/bgoleno/opportun/issues/913); PR
+  [#996](https://github.com/bgoleno/opportun/pull/996)).
+
 ### Sign-in and settings
 
 - **Settings > Jobs counts every job and filters among all of them, not only the 200 most recent.**
