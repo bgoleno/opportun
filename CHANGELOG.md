@@ -42,6 +42,17 @@ when the milestone's work was merged.
   dead
   ([#1011](https://github.com/bgoleno/opportun/issues/1011); PR
   [#1065](https://github.com/bgoleno/opportun/pull/1065)).
+- **Posting check and Re-derive: they read the page of the opportunity's own posting.** When pages of
+  other postings of the role were captured into it, the check and Re-derive no longer take one of
+  them for the opportunity's own. They read the newest page of its own posting, and with none, the
+  page of the posting that was captured first. Re-derive's notes name the page ("the page captured
+  from LinkedIn, already on this timeline") and link to it, and the check's note names the site
+  when more than one posting's page is there. The first page that joins an opportunity with no
+  place, no link and nothing behind it is not called another posting, and no "Also posted via"
+  entry is written for it
+  ([#1063](https://github.com/bgoleno/opportun/issues/1063),
+  [#1064](https://github.com/bgoleno/opportun/issues/1064); PR
+  [#1066](https://github.com/bgoleno/opportun/pull/1066)).
 
 ### Discovery
 
