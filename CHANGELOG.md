@@ -24,6 +24,14 @@ when the milestone's work was merged.
   decided, deleted or merged meanwhile is left as it is, and no longer counted as a failed pass
   ([#998](https://github.com/bgoleno/opportun/issues/998); PR
   [#1000](https://github.com/bgoleno/opportun/pull/1000)).
+- **Merge: an application moved by a merge asks for another review.** The live application of the
+  opportunity that is merged away, if it has not been opened on the employer's site, moves to the
+  kept one and needs another review. Where the kept one is another job than the application was
+  started for, it is marked as a saved link change is. Before, a reviewed application could stay
+  marked reviewed while its hand-off was refused (`review_stale`), and only an edit or a cancel got
+  it out. An application already handed off, submitted or given up only moves
+  ([#1055](https://github.com/bgoleno/opportun/issues/1055); PR
+  [#1061](https://github.com/bgoleno/opportun/pull/1061)).
 
 ### Discovery
 
