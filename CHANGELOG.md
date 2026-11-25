@@ -19,6 +19,17 @@ when the milestone's work was merged.
   ([#913](https://github.com/bgoleno/opportun/issues/913); PR
   [#996](https://github.com/bgoleno/opportun/pull/996)).
 
+### Discovery
+
+- **Discovery: the one-time repair of duplicate keys is gone.** It was for keys made before the
+  first public version. On a new install it ran at the second start and undid keys that are kept on
+  purpose: a lead that a capture gave a location lost the key it keeps, and so did an opportunity
+  whose company was renamed on its own page. A database older than the first public version needs
+  one start of 0.5.0 first, which does the repair. A job of that kind still pending at the upgrade
+  ends as "no handler registered", as for any kind that is gone
+  ([#912](https://github.com/bgoleno/opportun/issues/912); PR
+  [#1052](https://github.com/bgoleno/opportun/pull/1052)).
+
 ### Sign-in and settings
 
 - **Settings > Jobs counts every job and filters among all of them, not only the 200 most recent.**
