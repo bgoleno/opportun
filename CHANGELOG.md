@@ -70,6 +70,15 @@ when the milestone's work was merged.
   database is still running is not cut. A write whose outcome is unknown is not tried again
   ([#981](https://github.com/bgoleno/opportun/issues/981); PR
   [#1002](https://github.com/bgoleno/opportun/pull/1002)).
+- **Postgres: a job row left `running` with nothing running it is found and ended without a
+  restart.** It could be left so when a claim's answer was lost with the connection, or when the
+  write that ends a job still failed after the five minutes it is tried for. Every 60 seconds the
+  server now ends the rows `running` under its own worker that it does not have in hand: queued
+  again with the failure's backoff and the attempt counted, or dead at the last attempt. A job that
+  succeeded but whose write was given up is not run again, and a job that runs for hours is never
+  touched. SQLite is unchanged
+  ([#974](https://github.com/bgoleno/opportun/issues/974); PR
+  [#992](https://github.com/bgoleno/opportun/pull/992)).
 - **Server stop: the server stops about a second after its last answer, instead of waiting over a
   minute for a browser's kept connection.** A connection with nothing to answer is closed as the
   stop begins, a connection that never sent anything included, and the last answer of any other says
