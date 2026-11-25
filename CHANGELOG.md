@@ -57,6 +57,16 @@ when the milestone's work was merged.
   Decided, in the Accepted tab, when its opportunity was deleted
   ([#1053](https://github.com/bgoleno/opportun/issues/1053); PR
   [#1060](https://github.com/bgoleno/opportun/pull/1060)).
+- **Captures: another posting of a role you track joins its opportunity instead of making a second
+  one.** A capture of the same company and whole title at another place, or with another id at the
+  same place while the opportunity is open, is accepted into the open opportunity and added to its
+  timeline, with one "Also posted via ..." note giving its place and link. Its description is kept
+  only when the opportunity has none, and no link, place, remote or pay is changed. The extension
+  says "Already in your pipeline, at Interested. This page is another posting of that job, and was
+  added to its timeline." One from a closed or dismissed opportunity, or of another level of the
+  title, is still kept apart. For the rare separate opportunity, use New opportunity
+  ([#1037](https://github.com/bgoleno/opportun/issues/1037); PR
+  [#1062](https://github.com/bgoleno/opportun/pull/1062)).
 - **Discovery: dismissing several results at once no longer offers Denied company, which only
   Opportun itself gives.** The server refuses it from a person (400) when one result, several or a
   stage move to Dismissed sends it, and the review queue's bulk dialog offers the same ten reasons
