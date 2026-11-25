@@ -50,14 +50,17 @@ import { unfinishedDedupeKeys } from '../repos/jobs';
 import { POSTING_RECONCILE_KIND } from '../lib/jobKinds';
 import { opportunityChanged, stopSearch } from '../lib/postingReconcile';
 import {
-  basisChanges,
+  assertSearchHolds,
+  basisWithLinkFound,
   getOpportunity,
+  PostingSuperseded,
   recordAtsJobRef,
   SearchBasisChanged,
   searchBasisOf,
+  searchStateOf,
   setPostingState,
-  type BasisField,
   type SearchBasis,
+  type SearchState,
   type OpportunityView as OpportunityRowView,
 } from '../repos/opportunities';
 import { extract, fetchPageText, PASTE_TEXT_HINT } from './capture';
@@ -210,6 +213,13 @@ const attach = (...args: Parameters<typeof attachPosting>) =>
 const attachSaying = (...args: Parameters<typeof attachPostingSaying>) =>
   namingTracked(args[0], args[1], () => attachPostingSaying(...args));
 
+const postingSearching = (): HttpError =>
+  new HttpError(
+    409,
+    'posting_searching',
+    "Opportun is still checking this posting on the company's board. Try again shortly.",
+  );
+
 export async function opportunityPostingRoutes(app: FastifyInstance): Promise<void> {
   const api = app.withTypeProvider<ZodTypeProvider>();
 
@@ -231,34 +241,51 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
     if (ref === null) return null;
     const identified = await recordAtsJobRef(db, ctx, opp, ref);
     if (identified === null) {
-      // Not written for what the user changed meanwhile (#892), and not for an identity set by another.
-      const changed = basisChanges(opp, await getOpportunity(db, ctx, opp.id));
-      if (changed.length > 0) throw new SearchBasisChanged(changed);
+      // Not written for what the user changed meanwhile (#892), or a posting settled meanwhile (#871), and
+      // not for an identity set by another.
+      assertSearchHolds(
+        { ifState: searchStateOf(opp), ifBasis: searchBasisOf(opp) },
+        await getOpportunity(db, ctx, opp.id),
+      );
     }
     return identified;
   }
 
-  /** A search refused for what the user changed meanwhile (#892): said on the timeline, and to them. */
-  async function refuseChanged(
-    ctx: UserCtx,
-    id: string,
-    fields: readonly BasisField[],
-  ): Promise<never> {
-    await stopSearch(db, ctx, id, fields);
-    throw opportunityChanged();
+  type AlreadyConfirmed = { outcome: 'already_confirmed'; opportunity: OpportunityRowView };
+  /** Find posting's answer when another search, or the user, settled the posting meanwhile (#871). */
+  function supersededAnswer(now: OpportunityRowView): AlreadyConfirmed {
+    if (now.postingState === 'confirmed') return { outcome: 'already_confirmed', opportunity: now };
+    if (now.postingState === 'searching') throw postingSearching();
+    throw new HttpError(
+      409,
+      'posting_settled',
+      'Another search of this posting finished meanwhile, so nothing found here was used. Run Find posting again.',
+      undefined,
+      { userFacing: true },
+    );
   }
-  const unlessChanged = async <T>(
+  /**
+   * A step of a search's, while the posting and what was searched for are as it read them. What the user
+   * changed meanwhile (#892) is said on the timeline, and to them.
+   */
+  async function whileHeld<T>(
     ctx: UserCtx,
     id: string,
-    write: () => Promise<T>,
-  ): Promise<T> => {
+    startedOn: SearchState,
+    step: () => Promise<T>,
+  ): Promise<{ value: T } | { answer: AlreadyConfirmed }> {
     try {
-      return await write();
+      return { value: await step() };
     } catch (err) {
-      if (err instanceof SearchBasisChanged) return await refuseChanged(ctx, id, err.fields);
+      const superseded =
+        err instanceof PostingSuperseded ||
+        (err instanceof SearchBasisChanged &&
+          (await stopSearch(db, ctx, id, err.fields, startedOn)).status === 'superseded');
+      if (superseded) return { answer: supersededAnswer(await getOpportunity(db, ctx, id)) };
+      if (err instanceof SearchBasisChanged) throw opportunityChanged();
       throw err;
     }
-  };
+  }
 
   const readBody: BodyReader = async (bodyRef) =>
     (await buffer(await app.storage.openAttachment(bodyRef))).toString('utf8');
@@ -290,20 +317,20 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
           ])
         ).length > 0
       ) {
-        throw new HttpError(
-          409,
-          'posting_searching',
-          "Opportun is still checking this posting on the company's board. Try again shortly.",
-        );
+        throw postingSearching();
       }
       // Checked before any board is read: the user's own description, on a posting already
       // confirmed, has nothing to find. An embedded Greenhouse link still gets its identity, from
       // Greenhouse's API, with the description left as it is (#398, tl on #414). Not confirmed
       // yet, the board is read and a match confirms it, the description kept (#756).
+      // What it started beside (#871): settled by another search or the user since, it uses nothing.
+      const startedOn = searchStateOf(current);
       const agreed = req.query.replaceDescription;
       const usersOwn = userWritten(current, agreed);
       if (usersOwn) {
-        const identified = await unlessChanged(ctx, id, () => identifyOwnLink(ctx, current, sctx));
+        const own = await whileHeld(ctx, id, startedOn, () => identifyOwnLink(ctx, current, sctx));
+        if ('answer' in own) return own.answer;
+        const identified = own.value;
         if (current.postingState === 'confirmed' && identified !== null) {
           // On the timeline, as every other way a posting is found (#813).
           await recordIdentified(db, ctx, id, identified.atsJobRef?.url ?? current.postingUrl!, {
@@ -315,7 +342,7 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
         // proof, one request and no listing read (#398, #414). It now confirms the posting too,
         // user_confirmed so no later pass reads the user's description as the employer's copy.
         if (identified !== null) {
-          const confirmed = await unlessChanged(ctx, id, () =>
+          const confirmed = await whileHeld(ctx, id, startedOn, () =>
             setPostingState(
               db,
               ctx,
@@ -325,15 +352,16 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
                 postingStateDetail: 'user_confirmed',
                 atsJobRef: identified.atsJobRef,
               },
-              { ifBasis: searchBasisOf(current) },
+              { ifBasis: searchBasisOf(current), ifState: startedOn },
             ),
           );
+          if ('answer' in confirmed) return confirmed.answer;
           await recordIdentified(db, ctx, id, identified.atsJobRef?.url ?? current.postingUrl!, {
             kept: true,
           });
           return {
             outcome: 'identified' as const,
-            opportunity: confirmed,
+            opportunity: confirmed.value,
             keptDescription: true as const,
           };
         }
@@ -344,14 +372,20 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
       // Whatever it found, or did not, it is for what the opportunity was then (#892): not said of what
       // it is now.
       const { searchedFor } = outcome;
-      const asSearched = async (): Promise<OpportunityRowView> => {
-        const now = await getOpportunity(db, ctx, id);
-        const stale = basisChanges(searchedFor, now);
-        if (stale.length > 0) await refuseChanged(ctx, id, stale);
-        return now;
-      };
+      const asSearched = () =>
+        whileHeld(ctx, id, startedOn, async () => {
+          const now = await getOpportunity(db, ctx, id);
+          const ifBasis =
+            outcome.status === 'exact' || outcome.status === 'single'
+              ? basisWithLinkFound(searchedFor, outcome.candidate.posting, now)
+              : searchedFor;
+          assertSearchHolds({ ifState: startedOn, ifBasis }, now);
+          return now;
+        });
       await racePoint('posting.found');
-      const now = await asSearched();
+      const found = await asSearched();
+      if ('answer' in found) return found.answer;
+      const now = found.value;
       // A confirmed posting with the user's own description is refreshed only from its own job
       // (ownJobRef, found on the board): a title match, or another job a message names, never
       // replaces a confirmed identity by itself. It is offered instead (#812, tl).
@@ -375,7 +409,7 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
         // only ever comes from an email-linked job id, never a board read). Forwarded onto the
         // timeline entry (attachPosting) and in this response, so a person watching the moment
         // sees it in the toast and it still stands after the toast is gone.
-        const { opportunity, changed, keptDescription } = await unlessChanged(ctx, id, () =>
+        const attached = await whileHeld(ctx, id, startedOn, () =>
           attachSaying(
             db,
             ctx,
@@ -401,10 +435,13 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
               keepDescription: true,
               byFindPosting: true,
               ifBasis: searchedFor,
+              ifState: startedOn,
               ...(agreed === undefined ? {} : { replaceAgreed: agreed }),
             },
           ),
         );
+        if ('answer' in attached) return attached.answer;
+        const { opportunity, changed, keptDescription } = attached.value;
         const note = outcome.note === undefined ? {} : { note: outcome.note };
         // A Refetch says what it changed, or that it changed nothing (#835, #866, qa on #830 and
         // #860), instead of "Posting attached".
@@ -423,9 +460,12 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
       }
       // No board read answered the opportunity's own careers link: its identity can still come
       // from Greenhouse's API, while the posting itself is left to the user to choose (#398).
-      const identified = await unlessChanged(ctx, id, () => identifyOwnLink(ctx, now, sctx));
+      const own = await whileHeld(ctx, id, startedOn, () => identifyOwnLink(ctx, now, sctx));
+      if ('answer' in own) return own.answer;
+      const identified = own.value;
       // That can have asked Greenhouse.
-      await asSearched();
+      const still = await asSearched();
+      if ('answer' in still) return still.answer;
       const note = outcome.note === undefined ? {} : { note: outcome.note };
       if (identified !== null && outcome.status !== 'candidates') {
         // On the timeline, as the user-described cases above are (#813, tl on #847).

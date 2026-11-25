@@ -60,7 +60,12 @@ export async function settleUnfinishedCheck(
   if (settled === 0) return false;
   // A test lands a Confirm here: the note below must leave the state alone.
   await racePoint('postingChecks.settled');
-  await writeReconcileNote(db, ctx, opportunityId, 'failed', NOT_FINISHED);
+  try {
+    await writeReconcileNote(db, ctx, opportunityId, 'failed', NOT_FINISHED);
+  } catch (err) {
+    // Deleted or merged away in that moment (qa on #922): there is no timeline to say it on.
+    if (!(await opportunityGone(db, ctx, opportunityId))) throw err;
+  }
   return true;
 }
 

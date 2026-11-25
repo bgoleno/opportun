@@ -425,7 +425,10 @@ If you change the company, the title or the posting link while Opportun is looki
 old ones is used, and what you saved stays. Find posting says so and can be pressed again; a background
 check ends as one that did not finish, with **Try again**. The timeline has "Posting check stopped: the
 opportunity changed", naming what changed. A posting picked from a list that was found before the change is
-refused too; a link or text you add by hand is not. Nothing is searched again by itself. Renaming the
+refused too; a link or text you add by hand is not. Nothing is searched again by itself. Where two
+searches of one posting overlap (a background check, **Find posting**, **Re-derive from capture**), the first
+to finish stands: the other says that the posting is confirmed already or that another search finished
+meanwhile, or leaves it as it is. Renaming the
 company on its own page changes nothing here. **Confirm** asks you to check the company and the
 link first if one was changed while you confirmed.
 

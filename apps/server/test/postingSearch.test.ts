@@ -93,9 +93,12 @@ async function linkedMail(
 
 /** What each answer was found for (#892). */
 const SEARCHED = {
-  companyId: expect.any(String) as string,
-  title: 'Staff Product Manager',
-  postingUrl: null,
+  searchedFor: {
+    companyId: expect.any(String) as string,
+    title: 'Staff Product Manager',
+    postingUrl: null,
+  },
+  startedOn: { postingState: null, postingStateDetail: null },
 };
 
 describe('findPosting', () => {
@@ -608,7 +611,7 @@ describe('findPosting', () => {
       board: lookup,
     });
 
-    expect(out).toEqual({ status: 'no_board', needsCareersUrl: true, searchedFor: SEARCHED });
+    expect(out).toEqual({ status: 'no_board', needsCareersUrl: true, ...SEARCHED });
   });
 
   // #866: detection that could not finish is not "no board", which would say the company has none.
@@ -634,7 +637,7 @@ describe('findPosting', () => {
       board: lookup,
     });
 
-    expect(out).toEqual({ status: 'unreachable', searchedFor: SEARCHED });
+    expect(out).toEqual({ status: 'unreachable', ...SEARCHED });
     expect(asked).toEqual([]);
   });
 
@@ -661,7 +664,7 @@ describe('findPosting', () => {
     });
 
     expect(asked).toEqual([{ kind: 'ats_greenhouse', org: 'elsewhere' }]);
-    expect(out).toEqual({ status: 'unreachable', searchedFor: SEARCHED });
+    expect(out).toEqual({ status: 'unreachable', ...SEARCHED });
   });
 
   it('survives an unreachable board, and says it could not be read (#835)', async () => {

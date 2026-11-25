@@ -12,13 +12,17 @@ import type { UserCtx } from '../repos/base';
 import { createActivity } from '../repos/activities';
 import {
   basisChanges,
+  basisWithLinkFound,
   DescriptionChanged,
   getOpportunity,
+  PostingSuperseded,
   SearchBasisChanged,
+  stateMoved,
   updateOpportunity,
   type OpportunityView,
   type PostingSettle,
   type SearchBasis,
+  type SearchState,
   type UpdateOpportunityInput,
 } from '../repos/opportunities';
 import type { SourceContext } from '../adapters/discoverySource';
@@ -118,6 +122,19 @@ export async function attachPosting(
  * any other copy can be old, and an edit made meanwhile is not the attach's change.
  */
 export async function attachPostingSaying(
+  ...args: Parameters<typeof attachOnce>
+): Promise<Awaited<ReturnType<typeof attachOnce>>> {
+  try {
+    return await attachOnce(...args);
+  } catch (err) {
+    // Another search found the same posting and wrote it as this one did (#871): its link is what there is
+    // now, and once more it is only that, which attachOnce judges as it reads.
+    if (!(err instanceof SearchBasisChanged) || args[7]?.ifBasis === undefined) throw err;
+    return await attachOnce(...args);
+  }
+}
+
+async function attachOnce(
   db: Db,
   ctx: UserCtx,
   opportunityId: string,
@@ -145,12 +162,15 @@ export async function attachPostingSaying(
    *
    * `ifBasis` (#892): what the search that found the posting went by. Changed since, SearchBasisChanged,
    * with nothing written and nothing asked. What the user hands over themselves was found by no search.
+   * `ifState` (#871): the posting's state as that search read it; another since, PostingSuperseded. A row
+   * the user picked has none.
    */
   opts: {
     keepDescription?: boolean;
     byFindPosting?: boolean;
     replaceAgreed?: string;
     ifBasis?: SearchBasis;
+    ifState?: SearchState;
   } = {},
 ): Promise<{
   opportunity: OpportunityView;
@@ -169,7 +189,11 @@ export async function attachPostingSaying(
     );
   }
   const current = await getOpportunity(db, ctx, opportunityId);
-  const stale = opts.ifBasis === undefined ? [] : basisChanges(opts.ifBasis, current);
+  if (opts.ifState !== undefined && stateMoved(opts.ifState, current))
+    throw new PostingSuperseded();
+  const ifBasis =
+    opts.ifBasis === undefined ? undefined : basisWithLinkFound(opts.ifBasis, raw, current);
+  const stale = ifBasis === undefined ? [] : basisChanges(ifBasis, current);
   if (stale.length > 0) throw new SearchBasisChanged(stale);
   // The user's own writing outranks any board (design D11). A description the system wrote,
   // such as a browser capture's page text, is replaceable by the posting it was waiting for.
@@ -258,7 +282,8 @@ export async function attachPostingSaying(
     updated = await updateOpportunity(db, ctx, opportunityId, patch, {
       ifDescription: current,
       settle,
-      ...(opts.ifBasis === undefined ? {} : { ifBasis: opts.ifBasis }),
+      ifBasis,
+      ifState: opts.ifState,
     });
   } catch (err) {
     if (!(err instanceof DescriptionChanged)) throw err;

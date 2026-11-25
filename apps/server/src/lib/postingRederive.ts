@@ -53,6 +53,7 @@ import type { UserCtx } from '../repos/base';
 import {
   DescriptionChanged,
   getOpportunity,
+  searchStateOf,
   updateOpportunity,
   type OpportunityView,
 } from '../repos/opportunities';
@@ -178,11 +179,12 @@ export async function rederivePosting(
       outcome.candidate.posting,
       outcome.readFrom,
       outcome.searchedFor,
+      searchStateOf(opp),
     );
     // The company, title or link is another by now (#892): the timeline says so, and so does this.
     if (confirmed.stopped === true) throw opportunityChanged();
-    // confirm() wrote nothing when the description changed under it (#851, qa on #855): said as
-    // such, not as a merge.
+    // confirm() wrote nothing when the description changed under it (#851, qa on #855), or another
+    // search or the user settled the posting (#871): said as such, not as a merge.
     if (confirmed.status !== 'confirmed') {
       return { kind: 'left_alone', opportunity: await getOpportunity(db, ctx, opportunityId) };
     }

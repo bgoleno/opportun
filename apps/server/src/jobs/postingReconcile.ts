@@ -22,11 +22,25 @@ import type { Db } from '../db/client';
 import { isSystemWritten } from '../lib/postingFingerprint';
 import { findPosting, type BoardLookup } from '../lib/postingSearch';
 import type { UserCtx } from '../repos/base';
-import { getOpportunity } from '../repos/opportunities';
+import {
+  DescriptionChanged,
+  getOpportunity,
+  searchStateOf,
+  type OpportunityView,
+  type SearchState,
+} from '../repos/opportunities';
 import { POSTING_RECONCILE_KIND } from '../lib/jobKinds';
 import { requireService, type JobHandler } from './registry';
-import { confirm, flag, noBodies, type ReconcileOutcome } from '../lib/postingReconcile';
+import {
+  confirm,
+  flag,
+  flagUnsettled,
+  noBodies,
+  TEXT_TRIES,
+  type ReconcileOutcome,
+} from '../lib/postingReconcile';
 import { opportunityGone, settleUnfinishedCheck } from '../lib/postingChecks';
+import { racePoint } from '../lib/racePoints';
 
 export { POSTING_RECONCILE_KIND };
 
@@ -43,8 +57,9 @@ export async function reconcilePosting(
   sctx: SourceContext,
   opts: { board?: BoardLookup } = {},
 ): Promise<ReconcileOutcome> {
+  const started: { on?: SearchState } = {};
   try {
-    return await reconcile(db, ctx, opportunityId, sctx, opts);
+    return await reconcile(db, ctx, opportunityId, sctx, opts, started);
   } catch (err) {
     // `searching` renders a spinner with no action, so anything that escapes here would be a
     // permanent dead end: the job retries, dies, and the banner spins forever. Whatever went
@@ -59,6 +74,8 @@ export async function reconcilePosting(
       opportunityId,
       'failed',
       () => "Checking the company's board failed. This will be retried automatically.",
+      // What someone else has settled since stands (#871). With nothing read, only what says "searching".
+      { ifState: started.on ?? { postingState: 'searching', postingStateDetail: null } },
     );
   }
 }
@@ -69,31 +86,38 @@ async function reconcile(
   opportunityId: string,
   sctx: SourceContext,
   opts: { board?: BoardLookup },
+  started: { on?: SearchState },
 ): Promise<ReconcileOutcome> {
-  const opp = await getOpportunity(db, ctx, opportunityId);
-
-  // Issue #250: a user who confirmed a posting themselves made a decision only they can
-  // revoke. The guard lives here, not just at this job's one current enqueue site
-  // (captureResolve.ts), because the next caller to add a second enqueue site would otherwise
-  // reintroduce exactly the bug this exists to prevent -- a background run silently undoing a
-  // user's "I checked, this is right" the next time it happens to run. A board match staying
-  // re-reconcilable (ordinary `confirmed`, no detail) is deliberately not guarded the same way:
-  // a real listing can legitimately go stale, which is a fact worth re-checking, not a decision
-  // to protect. Refetch (issue #255) is unaffected: it runs through attachPosting() directly,
-  // never through this function, so it was never going to meet this guard either way.
-  if (opp.postingState === 'confirmed' && opp.postingStateDetail === 'user_confirmed') {
-    return { status: 'confirmed', detail: 'user_confirmed' };
-  }
-
-  // A description the user wrote outranks any board (D11, narrowing FR-O1's blanket rule).
-  if (!isSystemWritten(opp.descriptionMd, opp.descriptionFingerprint)) {
-    return await flag(
-      db,
-      ctx,
-      opportunityId,
-      'edited',
-      () => "You have edited this opportunity's description, so the board search left it alone.",
-    );
+  let opp: OpportunityView;
+  let ifState: SearchState;
+  for (let tries = 1; ; tries += 1) {
+    opp = await getOpportunity(db, ctx, opportunityId);
+    ifState = searchStateOf(opp);
+    started.on = ifState;
+    // Settled since it was queued, by the user (issue #250: a decision only they can revoke), by another
+    // search or by an attach: a check is only ever queued for a posting that is not (captureResolve.ts), and
+    // one revived from Settings > Jobs starts on `needs_review`. Refetch (issue #255) is unaffected: it runs
+    // through attachPosting() directly, never through this function.
+    if (opp.postingState === 'confirmed') {
+      return { status: 'confirmed', detail: opp.postingStateDetail };
+    }
+    // A description the user wrote outranks any board (D11, narrowing FR-O1's blanket rule).
+    if (isSystemWritten(opp.descriptionMd, opp.descriptionFingerprint)) break;
+    if (tries > TEXT_TRIES) return await flagUnsettled(db, ctx, opportunityId, ifState);
+    await racePoint('posting.flagEdited');
+    try {
+      return await flag(
+        db,
+        ctx,
+        opportunityId,
+        'edited',
+        () => "You have edited this opportunity's description, so the board search left it alone.",
+        { ifState, ifDescription: opp },
+      );
+    } catch (err) {
+      // Another text by now: whose it is, is asked again (#890).
+      if (!(err instanceof DescriptionChanged)) throw err;
+    }
   }
 
   const outcome = await findPosting(db, ctx, opportunityId, sctx, {
@@ -101,11 +125,22 @@ async function reconcile(
     ...(opts.board === undefined ? {} : { board: opts.board }),
   });
 
+  // The state as the check started on it, above: a confirm before the search read it stands too.
   const { searchedFor } = outcome;
+  const startedOn = ifState;
+  const asked = { ifBasis: searchedFor, ifState: startedOn };
   switch (outcome.status) {
     case 'exact':
     case 'single':
-      return await confirm(db, ctx, opp, outcome.candidate.posting, outcome.readFrom, searchedFor);
+      return await confirm(
+        db,
+        ctx,
+        opp,
+        outcome.candidate.posting,
+        outcome.readFrom,
+        searchedFor,
+        startedOn,
+      );
     case 'candidates':
       return await flag(
         db,
@@ -114,7 +149,7 @@ async function reconcile(
         'ambiguous',
         (o) =>
           `Found ${outcome.candidates.length} possible posting${outcome.candidates.length === 1 ? '' : 's'} for "${o.title}" at ${o.companyName}, none confident enough to pick automatically. Choose one from the banner.`,
-        searchedFor,
+        asked,
       );
     case 'none':
       return await flag(
@@ -124,7 +159,7 @@ async function reconcile(
         'none_found',
         (o) =>
           `Checked ${possessive(o.companyName)} board and found no posting matching "${o.title}".`,
-        searchedFor,
+        asked,
       );
     case 'unreachable':
       // Its boards could not be read (#835), or the search for one could not finish (#866): the
@@ -137,7 +172,7 @@ async function reconcile(
         'failed',
         (o) =>
           `Couldn't read ${possessive(o.companyName)} board just now, so nothing was checked. Try Find posting again.`,
-        searchedFor,
+        asked,
       );
     default:
       return await flag(
@@ -146,7 +181,7 @@ async function reconcile(
         opportunityId,
         'no_board',
         (o) => `No ATS board could be detected for ${o.companyName}.`,
-        searchedFor,
+        asked,
       );
   }
 }
@@ -173,7 +208,9 @@ export const postingReconcileJob: JobHandler<z.infer<typeof PayloadSchema>> = {
       return;
     }
     await ctx.setResult(outcome);
+    await racePoint('posting.checked');
   },
+
   // Its posting must not stay `searching`, with its page still saying it is being checked (#869).
   async onDead(db, payload, { userId }) {
     if (userId === null) return;
