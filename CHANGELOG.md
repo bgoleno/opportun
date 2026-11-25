@@ -42,6 +42,13 @@ when the milestone's work was merged.
   both, and a job of either kind still pending at the upgrade ends as "no handler registered"
   ([#1034](https://github.com/bgoleno/opportun/issues/1034); PR
   [#1059](https://github.com/bgoleno/opportun/pull/1059)).
+- **Discovery: a posting captured again is said to be where it is.** Capture posting answered a job
+  that is already there with "That posting is already in your queue or pipeline.", a dismissed one
+  too. It now says where it is and that nothing was added: in your pipeline (with **View
+  opportunity**), in your review queue, in Decided as dismissed (with **View Decided**), or in
+  Decided, in the Accepted tab, when its opportunity was deleted
+  ([#1053](https://github.com/bgoleno/opportun/issues/1053); PR
+  [#1060](https://github.com/bgoleno/opportun/pull/1060)).
 - **Discovery: dismissing several results at once no longer offers Denied company, which only
   Opportun itself gives.** The server refuses it from a person (400) when one result, several or a
   stage move to Dismissed sends it, and the review queue's bulk dialog offers the same ten reasons
