@@ -9,6 +9,26 @@ when the milestone's work was merged.
 
 ## Unreleased
 
+### Sign-in and settings
+
+- **Settings > Jobs counts every job and filters among all of them, not only the 200 most recent.**
+  The counts come from the server, for every job you may see, whatever the list is filtered or
+  limited to, so an administrator sees the true number of dead jobs and pressing Dead lists them,
+  however much has run since. The page says which jobs it shows and how many there are beyond them,
+  for example "The 200 most recently changed done jobs are shown, newest first. 1,100 more are not."
+  ([#982](https://github.com/bgoleno/opportun/issues/982); PR
+  [#989](https://github.com/bgoleno/opportun/pull/989)).
+
+### Server and database
+
+- **Server stop: the server stops about a second after its last answer, instead of waiting over a
+  minute for a browser's kept connection.** A connection with nothing to answer is closed as the
+  stop begins, a connection that never sent anything included, and the last answer of any other says
+  `connection: close` and is closed once all of it has been sent, so a download someone is in the
+  middle of is no longer cut. Whatever is still open 65 seconds after the stop is closed as it is
+  ([#1004](https://github.com/bgoleno/opportun/issues/1004); PR
+  [#1012](https://github.com/bgoleno/opportun/pull/1012)).
+
 ## 0.5.1 (2026-11-24)
 
 This release includes everything in
