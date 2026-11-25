@@ -31,6 +31,13 @@ when the milestone's work was merged.
 
 ### Server and database
 
+- **Postgres: a database host that vanishes holds a request, a job or the server's stop for a minute
+  at most for each statement, not some 15 minutes.** A connection that has been silent for the
+  statement timeout plus 30 seconds, while a statement is in flight or the connection is being
+  ended, is cut, and the statement fails as it does for any ended connection. A long statement the
+  database is still running is not cut. A write whose outcome is unknown is not tried again
+  ([#981](https://github.com/bgoleno/opportun/issues/981); PR
+  [#1002](https://github.com/bgoleno/opportun/pull/1002)).
 - **Server stop: the server stops about a second after its last answer, instead of waiting over a
   minute for a browser's kept connection.** A connection with nothing to answer is closed as the
   stop begins, a connection that never sent anything included, and the last answer of any other says
