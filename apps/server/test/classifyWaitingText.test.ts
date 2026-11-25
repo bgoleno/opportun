@@ -21,6 +21,7 @@ import { enqueueClassify } from '../src/lib/mailClassifyQueue';
 import { invalidateTriageContext } from '../src/lib/triageContext';
 import { sweepWaitingMessages } from '../src/jobs/classifyWaiting';
 import { reclassify } from '../src/repos/communications';
+import { clearKeyRefused } from '../src/repos/keyStop';
 import { createRule } from '../src/repos/mailFilters';
 import { createOpportunity } from '../src/repos/opportunities';
 import { useApi } from './api';
@@ -31,6 +32,7 @@ import {
   FOLLOW_UP,
   NOW,
   onlySchedule,
+  refusedKey,
   rowOf,
   shown,
   stored,
@@ -236,9 +238,9 @@ describe('a Gmail message is read again from the mailbox', () => {
     const { app, a } = await boot();
     mail('m1');
     const id = await stored(app, a, { ...row, channel: 'gmail', externalId: 'm1' });
-    const stop = await stored(app, a, { wait: 'key_rejected' });
+    await refusedKey(app, a);
     expect((await drain(app, a)).stopped).toBe('key_rejected');
-    await app.db.delete(communications).where(eq(communications.id, stop)).run();
+    await clearKeyRefused(app.db, ctxOf(a));
     for (const over of [{ classification: 'other' as const }, { rejectedAt: NOW }]) {
       const gone = { classification: null, rejectedAt: null, ...over };
       await app.db.update(communications).set(gone).where(eq(communications.id, id)).run();

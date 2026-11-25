@@ -57,7 +57,10 @@ A message let through at step 7, 8 or 9 gets one more check: the `comms.triage` 
 the sender's address, the subject and the first 500 characters of the message to your AI
 provider, which decides whether it is part of your job search. Only a confident "no" keeps a message out. If the model
 is unsure, or cannot answer at all (no AI key, the daily budget spent, a provider error), the
-message is let through. The check is skipped for your allow list, your own address, and the
+message is let through. When your provider refuses your key, the check is not made, and new mail is let
+through without it, until you add or delete an AI key, press **Validate** under **Settings > AI >
+Provider keys** and the key is good, or save or reset the model for `comms.triage` or
+`comms.classify`. The check is skipped for your allow list, your own address, and the
 job alert senders that [Discovery](discovery.md#job-alert-emails) reads.
 
 Messages that get through both go on to classification, described in

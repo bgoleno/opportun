@@ -13,6 +13,7 @@
 //                which is worse than no gate at all.
 import { GATE_INPUT_CHARS } from '@opportun/core';
 import {
+  AiUnavailableError,
   renderPrompt,
   runStructured,
   TriageOutputSchema,
@@ -20,10 +21,12 @@ import {
 } from '@opportun/ai';
 import type { Db } from '../db/client';
 import type { UserCtx } from '../repos/base';
+import { keyRefused, markKeyRefused } from '../repos/keyStop';
 import { getActivePrompt } from '../repos/prompts';
 import { buildAiDeps } from './ai';
 import type { TriageVerdict, TriageRule } from './mailTriage';
 import { line } from './promptText';
+import { racePoint } from './racePoints';
 
 export type TriageOutput = AiTriageOutput;
 
@@ -101,9 +104,18 @@ const PASS = (why: GateWhy): GateOutcome => ({ decision: 'pass', why });
  * this function may stop one.
  */
 export async function gateMessage(db: Db, ctx: UserCtx, input: GateInput): Promise<GateOutcome> {
+  // Before what the call would use is resolved: a change after this says that a 401 is of before it.
+  const callBegan = Date.now();
+  let target: string | null = null;
   try {
     const prompt = await getActivePrompt(db, ctx, 'comms.triage');
     if (prompt === undefined) return PASS('no_prompt');
+    // The provider has refused this key: the call would be refused too, and send the message for
+    // nothing (#1073). No message is let through or kept out otherwise than by that answer.
+    const asked = await keyRefused(db, ctx, 'comms.triage');
+    target = asked.target;
+    await racePoint('triage.asked');
+    if (asked.refused) return PASS('unavailable');
     const system = renderPrompt(prompt.body, { message_untrusted: gateText(input) });
     const output: TriageOutput = await runStructured(await buildAiDeps(db, ctx), 'comms.triage', {
       system,
@@ -114,10 +126,14 @@ export async function gateMessage(db: Db, ctx: UserCtx, input: GateInput): Promi
     if (output.confidence < GATE_MIN_CONFIDENCE) return PASS('low_confidence');
     if (output.jobRelated) return PASS('job_related');
     return { decision: 'drop', why: 'not_job_related' };
-  } catch {
+  } catch (err) {
     // Every failure mode lands here on purpose: no key, budget spent, provider error, output
     // that did not validate, a prompt that would not render, a database read that failed. None
     // of them is a reason to hide a message from the user, or to refuse the delivery.
+    if (target !== null && err instanceof AiUnavailableError && err.keyRejected) {
+      // Nor is a mark that cannot be written: the next message's call finds it out again.
+      await markKeyRefused(db, ctx, target, callBegan).catch(() => false);
+    }
     return PASS('unavailable');
   }
 }
