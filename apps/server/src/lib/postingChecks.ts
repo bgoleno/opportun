@@ -11,6 +11,7 @@ import { opportunities } from '../db/schema';
 import { ownedBy, type UserCtx } from '../repos/base';
 import { unfinishedDedupeKeys } from '../repos/jobs';
 import { POSTING_RECONCILE_KIND } from './jobKinds';
+import { enqueue } from './jobQueue';
 import { writeReconcileNote } from './postingReconcile';
 import { racePoint } from './racePoints';
 
@@ -67,6 +68,36 @@ export async function settleUnfinishedCheck(
     if (!(await opportunityGone(db, ctx, opportunityId))) throw err;
   }
   return true;
+}
+
+/**
+ * Once a check's job is done: a posting still `searching` with no check left to end it gets one. A capture
+ * that lands between a check's outcome and its job's end, or during one that a capture supersedes, sets
+ * `searching` and is deduped onto that job (https://github.com/bgoleno/opportun/issues/871). It cannot go
+ * round: a check that starts on `searching` never leaves it so.
+ */
+export async function queueLeftCheck(db: Db, ctx: UserCtx, opportunityId: string): Promise<void> {
+  const key = `${POSTING_RECONCILE_KIND}:${opportunityId}`;
+  if ((await unfinishedDedupeKeys(db, ctx, POSTING_RECONCILE_KIND, [key])).length > 0) return;
+  const left = await db
+    .select({ id: opportunities.id })
+    .from(opportunities)
+    .where(
+      and(
+        eq(opportunities.id, opportunityId),
+        ownedBy(opportunities.userId, ctx),
+        eq(opportunities.postingState, 'searching'),
+      ),
+    )
+    .get();
+  if (left === undefined) return;
+  // Deduped, beside a capture that is about to queue its own.
+  await enqueue(
+    db,
+    POSTING_RECONCILE_KIND,
+    { opportunityId },
+    { dedupeKey: key, userId: ctx.userId },
+  );
 }
 
 /**

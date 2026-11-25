@@ -39,7 +39,7 @@ import {
   TEXT_TRIES,
   type ReconcileOutcome,
 } from '../lib/postingReconcile';
-import { opportunityGone, settleUnfinishedCheck } from '../lib/postingChecks';
+import { opportunityGone, queueLeftCheck, settleUnfinishedCheck } from '../lib/postingChecks';
 import { racePoint } from '../lib/racePoints';
 
 export { POSTING_RECONCILE_KIND };
@@ -210,7 +210,11 @@ export const postingReconcileJob: JobHandler<z.infer<typeof PayloadSchema>> = {
     await ctx.setResult(outcome);
     await racePoint('posting.checked');
   },
-
+  // A capture of it as this ended was deduped onto this job (#871).
+  async onDone(db, payload, { userId }) {
+    if (userId === null) return;
+    await queueLeftCheck(db, { userId, isAdmin: false }, payload.opportunityId);
+  },
   // Its posting must not stay `searching`, with its page still saying it is being checked (#869).
   async onDead(db, payload, { userId }) {
     if (userId === null) return;
