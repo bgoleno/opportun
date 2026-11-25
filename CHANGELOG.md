@@ -18,6 +18,12 @@ when the milestone's work was merged.
   starting the application. Check the posting, then start again." and reads the opportunity again
   ([#913](https://github.com/bgoleno/opportun/issues/913); PR
   [#996](https://github.com/bgoleno/opportun/pull/996)).
+- **Postgres: a merge beside the AI dedupe pass no longer ends in a deadlock.** The pass decides a
+  pair in one transaction that takes the user's lock before any row, and reads the pair again once
+  the model has answered. Before, a merge of the pair beside it could be answered 500. A pair
+  decided, deleted or merged meanwhile is left as it is, and no longer counted as a failed pass
+  ([#998](https://github.com/bgoleno/opportun/issues/998); PR
+  [#1000](https://github.com/bgoleno/opportun/pull/1000)).
 
 ### Discovery
 
@@ -29,6 +35,13 @@ when the milestone's work was merged.
   ends as "no handler registered", as for any kind that is gone
   ([#912](https://github.com/bgoleno/opportun/issues/912); PR
   [#1052](https://github.com/bgoleno/opportun/pull/1052)).
+- **Discovery: dismissing several results at once no longer offers Denied company, which only
+  Opportun itself gives.** The server refuses it from a person (400) when one result, several or a
+  stage move to Dismissed sends it, and the review queue's bulk dialog offers the same ten reasons
+  as the single one. Stored ones are shown as they were, and an import keeps its rows. The guide
+  lists all ten reasons
+  ([#1048](https://github.com/bgoleno/opportun/issues/1048); PR
+  [#1054](https://github.com/bgoleno/opportun/pull/1054)).
 
 ### Sign-in and settings
 
