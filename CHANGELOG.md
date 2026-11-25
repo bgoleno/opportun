@@ -53,6 +53,14 @@ when the milestone's work was merged.
   ([#1063](https://github.com/bgoleno/opportun/issues/1063),
   [#1064](https://github.com/bgoleno/opportun/issues/1064); PR
   [#1066](https://github.com/bgoleno/opportun/pull/1066)).
+- **An application started while a posting check or an attach changes the job is marked, or not
+  started.** Before, a draft started meanwhile could stay on the old job, unmarked. The posting
+  check, Find posting and an attach that change the job's identity now hold the opportunity first,
+  and a start that finds the posting changed answers 409 `posting_changed`, as for a saved link. A
+  change that fails because a draft was started meanwhile answers 409 `conflict`, with nothing
+  written. SQLite is unchanged
+  ([#961](https://github.com/bgoleno/opportun/issues/961); PR
+  [#1068](https://github.com/bgoleno/opportun/pull/1068)).
 
 ### Discovery
 
