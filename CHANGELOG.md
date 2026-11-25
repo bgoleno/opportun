@@ -42,6 +42,14 @@ when the milestone's work was merged.
   lists all ten reasons
   ([#1048](https://github.com/bgoleno/opportun/issues/1048); PR
   [#1054](https://github.com/bgoleno/opportun/pull/1054)).
+- **Discovery: capturing a denied company's posting says what happened.** The posting is stored as
+  dismissed in Decided, as before, and the Capture posting dialog now says "Initech, Inc. is on your
+  denied list, so the posting was put in Decided as dismissed." with **View Decided**, where it
+  showed "Request failed (invalid_posting)". The server answers 409 `company_denied` with the
+  company's name. A capture that leaves no company or title, or no description for a card being
+  completed, says so and what to do instead of a code
+  ([#1044](https://github.com/bgoleno/opportun/issues/1044); PR
+  [#1051](https://github.com/bgoleno/opportun/pull/1051)).
 
 ### Sign-in and settings
 
