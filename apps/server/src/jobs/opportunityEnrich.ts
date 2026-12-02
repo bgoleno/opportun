@@ -40,11 +40,13 @@ import { getActivePrompt } from '../repos/prompts';
 import {
   basisChanges,
   DescriptionChanged,
+  filledFrom,
   getOpportunity,
   SearchBasisChanged,
   updateOpportunity,
   type BasisField,
   type OpportunityView,
+  type PostingFill,
   type SearchBasis,
 } from '../repos/opportunities';
 import { HttpError } from '../lib/errors';
@@ -664,8 +666,9 @@ const isCode = (err: unknown, code: string): boolean =>
  * (https://github.com/bgoleno/opportun/issues/1011). Null when the opportunity is gone.
  *
  * No lock is held from the read to the write: the description has the write's own condition
- * (`ifDescription`). A link, location, remote or pay saved in the milliseconds between them is still
- * replaced, as in a capture's fill (lib/captureResolve.ts fillOpportunity).
+ * (`ifDescription`), and the location, remote and pay are filled only where the row the write holds has
+ * none (`fill`, https://github.com/bgoleno/opportun/issues/1103). A link is written only while there is
+ * still none (the write's own condition): one saved meanwhile is the user's, and the fill reads again.
  *
  * The description has its fingerprint, as any text the system writes: without one it reads as the
  * user's, and no posting check or Attach would replace it.
@@ -708,39 +711,51 @@ async function fillEmpty(
       patch.postingUrl = postingUrl;
       filled.push('link');
     }
-    if (opp.location === null && fields.location !== undefined && !locationTaken) {
-      patch.location = fields.location;
-      filled.push('location');
-    }
-    if (opp.remote === null && fields.remote !== undefined) {
-      patch.remote = fields.remote;
-      filled.push('remote');
-    }
-    if (opp.compNote === null && fields.compNote !== undefined) {
-      patch.compNote = fields.compNote;
-      filled.push('compensation');
-    }
+    // What this read has none of, and only that: decided again on the row the write holds, where one saved
+    // after this read is the user's (#1103). A write with nothing to fill takes no lock for it.
+    const fill = filledFrom(opp, {
+      ...(locationTaken ? {} : { location: fields.location }),
+      remote: fields.remote,
+      compNote: fields.compNote,
+    });
+    const fills = Object.keys(fill).length > 0;
     // It was empty when the job began. A capture or a posting check can have filled it, too.
     const whose = opp.descriptionIsUserWritten
       ? 'Your own description, saved meanwhile,'
       : 'The description added meanwhile';
     const kept = writes ? '' : ` ${whose} was kept.`;
-    if (filled.length === 0) return { filled, kept };
+    if (filled.length === 0 && !fills) return { filled, kept };
+    // Set by the write on the row it holds, afresh on each pass, and read only once it has resolved.
+    let wrote: PostingFill = {};
     try {
       await updateOpportunity(db, ctx, opportunityId, patch, {
         ...(writes ? { ifDescription: opp } : {}),
-        ifBasis: matchedOn,
+        // The link too, while it writes one: there is still none (#1103, tl).
+        ifBasis: { ...matchedOn, ...(patch.postingUrl === undefined ? {} : { postingUrl: null }) },
+        ...(fills
+          ? {
+              fill,
+              onFill: (f: PostingFill) => {
+                wrote = f;
+              },
+            }
+          : {}),
       });
+      if (wrote.location !== undefined) filled.push('location');
+      if (wrote.remote !== undefined) filled.push('remote');
+      if (wrote.compNote !== undefined) filled.push('compensation');
       return { filled, kept };
     } catch (err) {
       // Each of these reads again, and only what changed meanwhile brings the first back.
       if (err instanceof DescriptionChanged) continue;
       // Changed and changed back by then: read again, as for the description.
+      // A link saved meanwhile is no change of what the posting was matched on: read again, and it is kept.
       if (err instanceof SearchBasisChanged) {
-        if (err.fields.length > 0) return { changed: err.fields };
+        const changed = err.fields.filter((f) => f !== 'posting link');
+        if (changed.length > 0) return { changed };
         continue;
       }
-      if (isCode(err, 'duplicate') && patch.location !== undefined) locationTaken = true;
+      if (isCode(err, 'duplicate') && fill.location != null) locationTaken = true;
       else if (!isCode(err, 'not_found')) throw err;
     }
   }

@@ -687,6 +687,12 @@ interface UpdateOptions extends SearchConditions {
   atsJobRef?: AtsJobRef | null;
   settle?: (was: OpportunityView) => PostingSettle;
   fill?: PostingFill;
+  /**
+   * What `fill` wrote, decided on the held row (#1103). It records, and does nothing else: it is called on
+   * each attempt (the write can start over, or meet no row), so the caller sets what it keeps afresh each
+   * time, and reads it only once updateOpportunity has resolved (tl on #1103).
+   */
+  onFill?: (filled: PostingFill) => void;
   /** Under the user's lock whatever the patch writes: an attach's identity and fill (tl on #1101). */
   userLock?: true;
 }
@@ -781,6 +787,7 @@ async function updateOnce(
       const filled = filledFrom(current, opts.fill);
       Object.assign(fields, filled);
       if (filled.location !== undefined) rekeys = true;
+      opts.onFill?.(filled);
       settled = opts.settle?.(current);
       requisitionChanges =
         settled !== undefined && !sameRequisition(current.atsJobRef, settled.atsJobRef);

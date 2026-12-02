@@ -1082,6 +1082,29 @@ describe('what is saved while it runs', () => {
     expect((await noteOf(app, id)).bodyMd).toBe(said(` and filled the ${filled}.`));
   });
 
+  // https://github.com/bgoleno/opportun/issues/1103: saved after the fill read the row, before it writes. What
+  // is empty is judged on the row the write holds, and the note names only what was filled.
+  it.each([
+    [{ postingUrl: 'https://example.com/mine' }, 'description, location, remote, compensation'],
+    [{ location: 'Portland, OR' }, 'description, link, remote, compensation'],
+    [{ remote: true }, 'description, link, location, compensation'],
+    [{ remote: false }, 'description, link, location, compensation'],
+    [{ compNote: '$1' }, 'description, link, location, remote'],
+  ])('%j, once the fill has read the row: kept, and the rest filled', async (mine, filled) => {
+    const { app, a } = await boot();
+    const id = await opportunity(app, a);
+    answer({ remote: 'remote' });
+    await during(app, a, id, 'enrich.read', () => save(a, id, mine));
+    expect(await viewOf(app, a, id)).toMatchObject({
+      ...GIVES,
+      remote: true,
+      postingUrl: URL_,
+      descriptionMd: TEXT,
+      ...mine,
+    });
+    expect((await noteOf(app, id)).bodyMd).toBe(said(` and filled the ${filled}.`));
+  });
+
   it('all of it: nothing is filled, and the note says so', async () => {
     const { app, a } = await boot();
     const id = await opportunity(app, a);
@@ -1131,13 +1154,19 @@ describe('what is saved while it runs', () => {
     ]);
   });
 
-  // The link is there, so the job's write takes no lock a save of the description needs.
+  // The link, location, remote and pay are there, so the job's write fills none of them and takes no lock a
+  // save of the description needs (#1103: a fill holds the row).
   it.runIf(testDialect === 'postgres')(
     'a description, once the write has read the row: the statement sees it',
     async () => {
       const { app, a } = await boot();
       const id = await opportunity(app, a);
-      await save(a, id, { postingUrl: 'https://example.com/mine', location: 'Portland, OR' });
+      await save(a, id, {
+        postingUrl: 'https://example.com/mine',
+        location: 'Portland, OR',
+        remote: GIVES.remote,
+        compNote: GIVES.compNote,
+      });
       onSlowTransaction(() => undefined); // parked on purpose
       await during(app, a, id, 'opportunities.update.locked', () =>
         save(a, id, { descriptionMd: MINE }),
@@ -1266,8 +1295,14 @@ describe('what is saved while it runs', () => {
       async () => {
         const { app, a } = await boot();
         const id = await opportunity(app, a);
-        // The link and location are there, so the job's write takes no lock the save needs.
-        await save(a, id, { postingUrl: 'https://example.com/mine', location: 'Portland, OR' });
+        // The link, location, remote and pay are there, so the job's write fills none of them and takes no lock
+        // the save needs (#1103: a fill holds the row).
+        await save(a, id, {
+          postingUrl: 'https://example.com/mine',
+          location: 'Portland, OR',
+          remote: GIVES.remote,
+          compNote: GIVES.compNote,
+        });
         onSlowTransaction(() => undefined); // parked on purpose
         let row: unknown;
         const outcome = await during(app, a, id, 'opportunities.update.locked', async () => {
