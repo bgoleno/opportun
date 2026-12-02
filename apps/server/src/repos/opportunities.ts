@@ -934,7 +934,8 @@ function sameRequisition(
  * embedded Greenhouse job checked on Greenhouse's API), and nothing else: the description, the
  * posting state and the link stay as they are. Written only while the link, the company, whose boards
  * were asked (#785), the title (#892) and the posting's state (#871) are still `was`'s and no identity is
- * set, so one changed meanwhile, or an identity a writer set meanwhile, wins. Returns the opportunity, or null when it was not written.
+ * set, so one changed meanwhile, or an identity a writer set meanwhile, wins. Returns the opportunity, or
+ * null when it was not written. A draft it names another job for is marked (writeFoundAtsJobRef, #1067).
  */
 export async function recordAtsJobRef(
   db: Db,
@@ -942,18 +943,64 @@ export async function recordAtsJobRef(
   was: SearchBasis & SearchState & { id: string },
   ref: AtsJobRef,
 ): Promise<OpportunityView | null> {
-  const written = await db
-    .update(opportunities)
-    .set({ atsJobRef: ref, updatedAt: Date.now() })
-    .where(
-      and(
-        owned(ctx, was.id),
-        conditionsHold({ ifState: was, ifBasis: searchBasisOf(was) }),
-        isNull(opportunities.atsJobRef),
-      ),
-    )
-    .returning({ id: opportunities.id });
-  return written.length === 0 ? null : await getOpportunity(db, ctx, was.id);
+  return await writeFoundAtsJobRef(
+    db,
+    ctx,
+    was.id,
+    ref,
+    conditionsHold({ ifState: was, ifBasis: searchBasisOf(was) }),
+  );
+}
+
+/**
+ * Writes an identity found for an opportunity that has none (recordAtsJobRef, and the Greenhouse check's
+ * setCheckedPostingRef), only while `holds` and no identity is set, judged by the statement that writes it.
+ * Returns the opportunity, or null when it was not written (or is gone).
+ *
+ * In the order every writer of an identity keeps (lock order: submissionScope): the live attempt's lock,
+ * the user's, then the row held against an application being started or moved to it.
+ * - The user's lock (https://github.com/bgoleno/opportun/issues/1104, as an attach's write since #1101): a
+ *   company or link save reads the row under it, and decides from that read whether to keep an identity
+ *   (#785). Written meanwhile, an identity proven on one company's boards would stay under the other.
+ * - The live attempt (https://github.com/bgoleno/opportun/issues/1067): a merge can move a draft onto an
+ *   opportunity whose link named its job only by `gh_jid`, with no board, so the merge read the same job
+ *   and marked nothing. An identity found later on another board names another job: the draft is marked
+ *   (markPostingChanged), as after a saved link. The same job marks nothing. One moved here after the
+ *   attempt's lock was taken starts the write over with it.
+ */
+export async function writeFoundAtsJobRef(
+  db: Db,
+  ctx: UserCtx,
+  id: string,
+  ref: AtsJobRef,
+  holds: SQL | undefined,
+): Promise<OpportunityView | null> {
+  return await withEveryAttempt(() =>
+    withTransaction(db, async (tx) => {
+      const lockedAttempt = await lockLiveAttempt(tx, ctx, id);
+      await racePoint('opportunities.foundRef.attemptLocked');
+      await lockScope(tx, userScope(ctx));
+      if (!(await lockOpportunityRow(tx, ctx, id, true))) return null;
+      await assertLiveAttemptHeld(tx, ctx, id, lockedAttempt);
+      await racePoint('opportunities.foundRef.locked');
+      const now = Date.now();
+      const written = await tx
+        .update(opportunities)
+        .set({ atsJobRef: ref, updatedAt: now })
+        .where(and(owned(ctx, id), holds, isNull(opportunities.atsJobRef)))
+        .returning({ postingUrl: opportunities.postingUrl });
+      const row = written[0];
+      if (row === undefined) return null;
+      const live = lockedAttempt === null ? undefined : await liveAttempt(tx, ctx, id);
+      if (
+        live !== undefined &&
+        namesAnotherJob({ atsJobRef: ref, postingUrl: row.postingUrl }, live)
+      ) {
+        await markPostingChanged(tx, ctx, lockedAttempt, id, now);
+      }
+      return await getViewSync(tx, ctx, id);
+    }),
+  );
 }
 
 /**

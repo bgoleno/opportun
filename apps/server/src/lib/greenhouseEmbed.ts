@@ -21,6 +21,7 @@ import type { Db } from '../db/client';
 import { companies, discoverySources, opportunities } from '../db/schema';
 import { splitConfig } from '../repos/discovery';
 import type { UserCtx } from '../repos/base';
+import { writeFoundAtsJobRef } from '../repos/opportunities';
 import { postingAtsJobRefKeeping, verifiedGreenhouseRef, type AtsJobRef } from './atsJobRef';
 
 /** Greenhouse boards asked about one link, at most (tl's criterion 1). */
@@ -156,7 +157,9 @@ export async function verifyEmbeddedGreenhouse(
  * ones checked and it has none yet (#685, #785): a check that finishes after a later save changed
  * the link or the company (whose boards the check did not ask), or after another found an
  * identity, writes nothing. The condition is in the UPDATE itself, so there is no window between
- * a read and this write. Answers whether it was set.
+ * a read and this write, and the write takes the user's lock, so a save that has read the row is
+ * waited for (#1104). A draft the identity names another job for is marked (#1067). Answers whether
+ * it was set.
  */
 export async function setCheckedPostingRef(
   db: Db,
@@ -166,23 +169,17 @@ export async function setCheckedPostingRef(
   ref: AtsJobRef,
   companyId: string | null,
 ): Promise<boolean> {
-  const updated = await db
-    .update(opportunities)
-    .set({ atsJobRef: ref, updatedAt: Date.now() })
-    .where(
-      and(
-        eq(opportunities.userId, ctx.userId),
-        eq(opportunities.id, id),
-        eq(opportunities.postingUrl, link),
-        companyId === null
-          ? isNull(opportunities.companyId)
-          : eq(opportunities.companyId, companyId),
-        isNull(opportunities.atsJobRef),
-      ),
-    )
-    .returning({ id: opportunities.id })
-    .all();
-  return updated.length > 0;
+  const written = await writeFoundAtsJobRef(
+    db,
+    ctx,
+    id,
+    ref,
+    and(
+      eq(opportunities.postingUrl, link),
+      companyId === null ? isNull(opportunities.companyId) : eq(opportunities.companyId, companyId),
+    ),
+  );
+  return written !== null;
 }
 
 /** The background check of a saved link whose boards did not all answer in time (#685). */
