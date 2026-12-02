@@ -420,8 +420,12 @@ describe('ProviderKeysCard: all models on a key', () => {
         items: [
           key('k', {
             label: 'openai_compatible',
+            // What the server writes when one endpoint fails: the key is not valid, and the
+            // lists of the others are still shown.
             validation: {
               ...allOk,
+              ok: false,
+              error: 'HTTP 500: <b>down</b>',
               provider: 'openai_compatible',
               models: [{ model: 'llama-4', ok: true, error: null }],
               catalog: [

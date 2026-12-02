@@ -4,7 +4,9 @@
 // fetch its requests leave through, which records them. No real key, no real provider.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setProviderResolveOverride, writeSetting } from '../src/lib/ai';
+import { validateAiKey } from '../src/lib/aiKeyValidate';
 import { useApi } from './api';
+import { queryAll } from './db';
 import type { TestClient } from './isolation';
 
 const boot = useApi();
@@ -302,8 +304,11 @@ describe('OpenAI-compatible', () => {
     const odd = ['has space', 'tab\there', 'ünïcode', 'x'.repeat(201), '', '<b>x</b>\n'];
     const many = Array.from({ length: 1100 }, (_, i) => `m-${i}`);
     const reported = ['llama-4', ...odd, 'llama-4', 'y'.repeat(200), ...many];
-    fakeProviders(() => list(reported));
+    const seen = fakeProviders(() => list(reported));
     const { validation } = await saveKey(a, 'openai_compatible');
+    // ENDPOINT and `${ENDPOINT}/` are one endpoint: one request, one entry.
+    expect(seen).toHaveLength(1);
+    expect(validation.catalog).toHaveLength(1);
     const [entry] = validation.catalog as { ids: string[]; total: number }[];
     expect(entry!.ids).toEqual(['llama-4', 'y'.repeat(200), ...many.slice(0, 998)]);
     // Distinct ids as reported, the dropped and the capped among them.
@@ -313,6 +318,55 @@ describe('OpenAI-compatible', () => {
       { model: 'm-1099', ok: true, error: null },
       { model: 'llama-4', ok: true, error: null },
     ]);
+  });
+});
+
+describe('a list that holds the key', () => {
+  it('keeps no id with the key in it, counts it, and the key is stored and shown nowhere', async () => {
+    const { app, a } = await boot();
+    const seen = fakeProviders(() => list(['gpt-a', KEY, `echo-${KEY}-echo`]));
+    const { validation } = await saveKey(a, 'openai');
+    expect(seen).toHaveLength(1);
+    expect(validation.catalog).toEqual([
+      { endpoint: null, status: 'listed', ids: ['gpt-a'], total: 3, detail: null },
+    ]);
+    const shown = await a.request({ method: 'GET', url: '/api/v1/ai/keys' });
+    expect(shown.body).not.toContain(KEY);
+    expect(JSON.stringify(await queryAll(app, 'SELECT value FROM settings'))).not.toContain(KEY);
+  });
+});
+
+describe('Anthropic paging', () => {
+  it('stops after a bounded number of pages, though ids it cannot keep never reach the cap', async () => {
+    const { a } = await boot();
+    let page = 0;
+    const seen = fakeProviders((r) => {
+      if (r.method === 'POST') return message(r.model);
+      page += 1;
+      // An end far past the limit, so that without one the test fails rather than never ends.
+      return list([`not kept ${page}`], { has_more: page < 50, last_id: `p${page}` });
+    });
+    await saveKey(a, 'anthropic');
+    expect(seen.filter((r) => r.method === 'GET')).toHaveLength(10);
+  });
+});
+
+describe("the operator's own Anthropic base (ANTHROPIC_BASE_URL)", () => {
+  it('the list goes there, and nowhere else', async () => {
+    const { app, a } = await boot();
+    setProviderResolveOverride(app.db, resolvePublic);
+    const base = 'https://proxy.example.com/anthropic/v1';
+    const seen = anthropic();
+    const { id } = await saveKey(a, 'anthropic');
+    seen.length = 0;
+    const v = await validateAiKey(app.db, { userId: a.userId, isAdmin: false }, id, {
+      env: { ANTHROPIC_BASE_URL: base },
+    });
+    expect(v.catalog).toMatchObject([{ status: 'listed' }]);
+    expect(seen.filter((r) => r.method === 'GET').map((r) => r.url)).toEqual([
+      `${base}/models?limit=1000`,
+    ]);
+    expect(seen.filter((r) => !r.url.startsWith(`${base}/`))).toEqual([]);
   });
 });
 

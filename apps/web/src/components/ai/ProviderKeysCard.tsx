@@ -319,7 +319,7 @@ function KeyRow({
               </ul>
             </details>
           )}
-          {k.validation?.ok === true ? <KeyCatalog v={k.validation} /> : null}
+          {k.validation === null ? null : <KeyCatalog v={k.validation} />}
         </div>
       </TableCell>
       <TableCell
@@ -380,10 +380,13 @@ function KeyRow({
 
 /**
  * Every model the provider lists to the key, after the task models (#1082): collapsed, as a list can
- * be long. Only for a key that works; an invalid one's reason is already on the row.
+ * be long. Shown whatever the check's outcome: an OpenAI-compatible key with one failing endpoint
+ * is not valid, and the other endpoints' lists still count. Only the one list of an Anthropic or
+ * OpenAI key that failed is left out: the row's reason already says why.
  */
 function KeyCatalog({ v }: { v: KeyValidation }) {
   if (v.catalog === undefined) {
+    if (!v.ok) return null;
     return (
       <span className="text-xs text-muted-foreground">
         Validate again to list this key&apos;s models.
@@ -391,7 +394,8 @@ function KeyCatalog({ v }: { v: KeyValidation }) {
     );
   }
   const taskModels = new Set(v.models.map((m) => m.model));
-  return v.catalog.map((entry) => (
+  const shown = v.ok ? v.catalog : v.catalog.filter((e) => e.endpoint !== null);
+  return shown.map((entry) => (
     <CatalogEntryView key={entry.endpoint ?? ''} entry={entry} taskModels={taskModels} />
   ));
 }
