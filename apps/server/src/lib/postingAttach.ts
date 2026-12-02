@@ -6,7 +6,7 @@
 // (the user's own edit outranks any board), and the facts the opportunity already carries
 // (location, remote, compensation) stay as the user left them. Everything passes
 // sanitizePosting, so stored text is plain and within the NormalizedPosting caps.
-import type { NormalizedPosting } from '@opportun/core';
+import { greenhouseJidOf, type NormalizedPosting } from '@opportun/core';
 import type { Db } from '../db/client';
 import type { UserCtx } from '../repos/base';
 import { createActivity } from '../repos/activities';
@@ -14,12 +14,14 @@ import {
   basisChanges,
   basisWithLinkFound,
   DescriptionChanged,
+  filledFrom,
   getOpportunity,
   PostingSuperseded,
   SearchBasisChanged,
   stateMoved,
   updateOpportunity,
   type OpportunityView,
+  type PostingFill,
   type PostingSettle,
   type SearchBasis,
   type SearchState,
@@ -27,7 +29,8 @@ import {
 } from '../repos/opportunities';
 import type { SourceContext } from '../adapters/discoverySource';
 import { boardReadAtsJobRef, postingAtsJobRefKeeping } from './atsJobRef';
-import { resolvePostingAtsJobRef } from './greenhouseEmbed';
+import type { AtsJobRef } from '@opportun/core';
+import { verifyEmbeddedGreenhouse } from './greenhouseEmbed';
 import type { ReadFrom } from './postingSearch';
 import { HttpError } from './errors';
 import {
@@ -164,6 +167,11 @@ async function attachOnce(
    * with nothing written and nothing asked. What the user hands over themselves was found by no search.
    * `ifState` (#871): the posting's state as that search read it; another since, PostingSuperseded. A row
    * the user picked has none.
+   *
+   * `pastedBeside` (#1075): what the user pasted was made beside this company and link, as the route read
+   * them before it read any page. The link must still be that one when it is written, and the company too
+   * when the identity was proven on Greenhouse's API for it: otherwise 409 `opportunity_changed`, with
+   * nothing written. A paste is not retried.
    */
   opts: {
     keepDescription?: boolean;
@@ -171,6 +179,7 @@ async function attachOnce(
     replaceAgreed?: string;
     ifBasis?: SearchBasis;
     ifState?: SearchState;
+    pastedBeside?: Pick<SearchBasis, 'companyId' | 'postingUrl'>;
   } = {},
 ): Promise<{
   opportunity: OpportunityView;
@@ -193,10 +202,29 @@ async function attachOnce(
   // the state, and is the guarantee (tl on #1087).
   if (opts.ifState !== undefined && stateMoved(opts.ifState, current))
     throw new PostingSuperseded();
-  const ifBasis =
-    opts.ifBasis === undefined ? undefined : basisWithLinkFound(opts.ifBasis, raw, current);
+  // The link the identity is worked out from: the posting's own, else the one stored (tl on #414).
+  const link = posting.postingUrl ?? current.postingUrl;
+  // Proven by a request now (#398): an embedded Greenhouse job's link with no identity kept for it. Any other
+  // identity is worked out in `settle`, from the row the write holds, so it is the identity of the link
+  // that is there (#1075).
+  const sctx = identity.readFrom === undefined ? identity.sctx : undefined;
+  const asks =
+    link != null && postingAtsJobRefKeeping(link, current.atsJobRef) === null ? link : null;
+  const pasted = opts.pastedBeside;
+  const ifBasis: Partial<SearchBasis> | undefined =
+    opts.ifBasis !== undefined
+      ? basisWithLinkFound(opts.ifBasis, raw, current)
+      : pasted === undefined
+        ? undefined
+        : // What a Greenhouse identity was proven for is the company's boards (#785).
+          {
+            postingUrl: pasted.postingUrl,
+            ...(sctx !== undefined && asks !== null && greenhouseJidOf(asks) !== null
+              ? { companyId: pasted.companyId }
+              : {}),
+          };
   const stale = ifBasis === undefined ? [] : basisChanges(ifBasis, current);
-  if (stale.length > 0) throw new SearchBasisChanged(stale);
+  if (stale.length > 0) throw pasted === undefined ? new SearchBasisChanged(stale) : pasteChanged();
   // The user's own writing outranks any board (design D11). A description the system wrote,
   // such as a browser capture's page text, is replaceable by the posting it was waiting for.
   const usersOwn =
@@ -214,49 +242,56 @@ async function attachOnce(
       { userFacing: true },
     );
   }
+  // A posting with no link of its own writes none: the one stored stays, whatever it is by then (#1075).
+  const own = posting.postingUrl == null ? {} : { postingUrl: posting.postingUrl };
   const patch: UpdateOpportunityInput = keep
     ? // Only the link: the description, and the facts beside it, stay the user's (#756).
-      { postingUrl: posting.postingUrl ?? current.postingUrl }
+      own
     : {
         descriptionMd: posting.descriptionMd,
         // Written together, or the next board run reads this write as a user edit.
         descriptionFingerprint: descriptionFingerprint(posting.descriptionMd),
-        postingUrl: posting.postingUrl ?? current.postingUrl,
+        ...own,
       };
-  if (!keep) {
-    if (current.location == null && posting.location != null) patch.location = posting.location;
-    if (current.remote == null && posting.remote != null) patch.remote = posting.remote;
-    if (current.compNote == null && posting.compNote != null) patch.compNote = posting.compNote;
-  }
-  // Worked out before any write: a check on Greenhouse's API is a request (#398).
-  // The identity is the stored link's: a posting without a link of its own keeps the one already
-  // stored (as reconcile's confirm does), and is judged by it (tl on #414).
-  const atsJobRef =
-    identity.readFrom !== undefined
+  // Only where the row the write holds has none (#1075): a fact saved meanwhile is the user's.
+  const fill: PostingFill | undefined = keep
+    ? undefined
+    : { location: posting.location, remote: posting.remote, compNote: posting.compNote };
+  // Before any write: a check on Greenhouse's API is a request (#398).
+  const proven =
+    sctx !== undefined && asks !== null
+      ? await verifyEmbeddedGreenhouse(db, ctx, current, asks, sctx)
+      : undefined;
+  const identityOf = (was: OpportunityView): AtsJobRef | null => {
+    if (proven !== undefined) return proven;
+    // The stored link's, where the posting has none of its own (tl on #414).
+    const there = posting.postingUrl ?? was.postingUrl;
+    return identity.readFrom !== undefined
       ? boardReadAtsJobRef(
-          { postingUrl: patch.postingUrl, externalId: posting.externalId },
+          { postingUrl: there, externalId: posting.externalId },
           identity.readFrom,
           Date.now(),
         )
-      : identity.sctx !== undefined
-        ? await resolvePostingAtsJobRef(db, ctx, current, patch.postingUrl, identity.sctx)
-        : postingAtsJobRefKeeping(patch.postingUrl, current.atsJobRef);
+      : postingAtsJobRefKeeping(there, was.atsJobRef);
+  };
   await racePoint('posting.attach');
   /** What the write changed of the row it replaced, as that was held: an edit made meanwhile is not its. */
   interface Wrote {
     was: OpportunityView;
+    atsJobRef: AtsJobRef | null;
     changes: PostingChange[];
     refetch: boolean;
     byRefetch: boolean;
   }
   let wrote: Wrote | undefined;
   const settle = (was: OpportunityView): PostingSettle => {
-    const changes = postingChanges(was, { ...was, ...patch, atsJobRef });
+    const atsJobRef = identityOf(was);
+    const changes = postingChanges(was, { ...was, ...patch, ...filledFrom(was, fill), atsJobRef });
     // Issue #255: a Refetch calls this on an opportunity already `confirmed`; the timeline says
     // so distinctly rather than reading identically to the first match.
     const refetch = was.postingState === 'confirmed';
     const byRefetch = refetch && opts.byFindPosting === true;
-    wrote = { was, changes, refetch, byRefetch };
+    wrote = { was, atsJobRef, changes, refetch, byRefetch };
     // A Refetch is not the user's confirmation (tl and qa on #930): with their description kept, or
     // with nothing changed, the state is left as it is. A matched posting they edited since stays
     // matched, and what they confirmed stays theirs. No later pass reads the kept text as the
@@ -286,8 +321,13 @@ async function attachOnce(
       settle,
       ifBasis,
       ifState: opts.ifState,
+      ...(fill === undefined ? {} : { fill }),
+      // Its identity is the company's and link's (#785): written one at a time with their saves, whatever it
+      // writes besides: before #1075 every attach wrote a link, and so waited.
+      userLock: true,
     });
   } catch (err) {
+    if (pasted !== undefined && err instanceof SearchBasisChanged) throw pasteChanged();
     if (!(err instanceof DescriptionChanged)) throw err;
     throw new HttpError(
       409,
@@ -297,7 +337,7 @@ async function attachOnce(
       { userFacing: true },
     );
   }
-  const { was, changes, refetch, byRefetch } = wrote!;
+  const { was, atsJobRef, changes, refetch, byRefetch } = wrote!;
   const said = { opportunity: updated, changed: refetch ? changes : null, keptDescription: keep };
   if (byRefetch && changes.length === 0) return said;
   // A row picked again that kept the user's description and is the same job changed no text: a check
@@ -310,7 +350,7 @@ async function attachOnce(
     was.atsJobRef.externalId === atsJobRef.externalId;
   // "Checked" only when nothing at all was rewritten (#835, qa on #830): a link or a board token
   // replaced is a change, and is named as one.
-  const linkChanged = (patch.postingUrl ?? null) !== (was.postingUrl ?? null);
+  const linkChanged = patch.postingUrl !== undefined && patch.postingUrl !== was.postingUrl;
   const orgChanged = sameJob && was.atsJobRef?.org !== atsJobRef?.org;
   const checkedOnly = keep && sameJob && !linkChanged && !orgChanged;
   const facts = changes.filter((c) => ['location', 'remote', 'compensation'].includes(c));
@@ -342,6 +382,16 @@ async function attachOnce(
   });
   return said;
 }
+
+/** A paste made beside a company or link that is another by now (#1075): nothing of it is written. */
+const pasteChanged = (): HttpError =>
+  new HttpError(
+    409,
+    'opportunity_changed',
+    'The company or the posting link changed while the posting was being attached, so nothing was changed. Check them, then paste it again.',
+    undefined,
+    { userFacing: true },
+  );
 
 /**
  * Records a posting identified through its own `gh_jid` link (#813): Find posting checked the job

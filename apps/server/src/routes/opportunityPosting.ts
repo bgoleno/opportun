@@ -543,6 +543,8 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
             throw err;
           }
         }
+        // What the user pasted was made beside this link and company, as read here before any page is (#1075).
+        const pasted = { ...agreed, pastedBeside: searchBasisOf(opp) };
         if (text !== undefined) {
           return attach(
             db,
@@ -552,7 +554,7 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
             'paste',
             undefined,
             identity,
-            agreed,
+            pasted,
           );
         }
         const page = await fetchPageText(
@@ -577,7 +579,7 @@ export async function opportunityPostingRoutes(app: FastifyInstance): Promise<vo
           'paste',
           undefined,
           identity,
-          agreed,
+          pasted,
         );
       });
     },

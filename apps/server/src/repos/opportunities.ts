@@ -670,9 +670,25 @@ export class DescriptionChanged extends Error {
  */
 const userScope = (ctx: UserCtx): string => `user:${ctx.userId}`;
 
+/** Facts a posting brings, written only where the opportunity has none (#1075). */
+export type PostingFill = Partial<Pick<UpdateOpportunityInput, 'location' | 'remote' | 'compNote'>>;
+
+/** Of `fill`, what `was` has none of: one rule for what is written and for what is said to be. */
+export function filledFrom(was: OpportunityView, fill: PostingFill | undefined): PostingFill {
+  const filled: PostingFill = {};
+  if (fill === undefined) return filled;
+  if (was.location == null && fill.location != null) filled.location = fill.location;
+  if (was.remote == null && fill.remote != null) filled.remote = fill.remote;
+  if (was.compNote == null && fill.compNote != null) filled.compNote = fill.compNote;
+  return filled;
+}
+
 interface UpdateOptions extends SearchConditions {
   atsJobRef?: AtsJobRef | null;
   settle?: (was: OpportunityView) => PostingSettle;
+  fill?: PostingFill;
+  /** Under the user's lock whatever the patch writes: an attach's identity and fill (tl on #1101). */
+  userLock?: true;
 }
 
 /**
@@ -703,6 +719,15 @@ export async function updateOpportunity(
    * `settle`: the posting's state and identity, written by the same statement, so a link is never there
    * without its identity. Made from the row this write replaces, which is held from that read on; it only
    * computes. It can be called more than once (the write starts over for an application started meanwhile).
+   *
+   * `fill` (#1075): each of its facts is written only where the row this write holds has none, so a save made
+   * while the caller read a page or asked a board stays the user's. A location is part of the dedupe key, so
+   * one that could be filled is decided under the user's lock as a location save is (#889), and the key is
+   * made again only when one is written: a key stored before a company rename stays as it is otherwise.
+   *
+   * `userLock`: the write waits for the user's lock even when its patch has no company, title, location or
+   * link. An identity worked out from the company and link is then written one at a time with the saves of
+   * those, and sees them (#785; tl on #1101).
    */
   opts: UpdateOptions = {},
 ): Promise<OpportunityView> {
@@ -729,18 +754,22 @@ async function updateOnce(
     const { companyName, ...fields } = patch;
     const changesKey =
       companyName !== undefined || fields.title !== undefined || fields.location !== undefined;
+    // A posting's location, where it has one: whether it is written is known only on the held row, below.
+    const mayFillLocation = opts.fill?.location != null;
     // Two saves could each change one part of the key and each make it from the other's old part. So
     // could a link's identity be kept from a company another save has just changed (#785), or from a
     // link it has just replaced (tl on #910). So these are made one at a time, and from the row as
     // the last one left it: on Postgres the first read can be of before the locks were had.
-    if (changesKey || patch.postingUrl !== undefined) {
+    if (changesKey || mayFillLocation || opts.userLock === true || patch.postingUrl !== undefined) {
       await lockScope(tx, userScope(ctx));
       current = await getViewSync(tx, ctx, id);
     }
     const urlChanged = fields.postingUrl !== undefined && fields.postingUrl !== current.postingUrl;
     let settled: PostingSettle | undefined;
     let requisitionChanges = false;
-    if (urlChanged || opts.settle !== undefined) {
+    // The key is made again for a location written, and only then.
+    let rekeys = changesKey;
+    if (urlChanged || opts.settle !== undefined || opts.fill !== undefined) {
       // An application can have been started while this waited for the user's lock, with a lock this
       // doesn't hold and which comes before it: then the save is started over with it, nothing being
       // written yet (#913). The row is held against a start first, so none can come after the look:
@@ -749,6 +778,9 @@ async function updateOnce(
       // Not all that write the row take the user's lock: from here it is as it stays.
       current = await getViewSync(tx, ctx, id);
       assertSearchHolds(opts, current);
+      const filled = filledFrom(current, opts.fill);
+      Object.assign(fields, filled);
+      if (filled.location !== undefined) rekeys = true;
       settled = opts.settle?.(current);
       requisitionChanges =
         settled !== undefined && !sameRequisition(current.atsJobRef, settled.atsJobRef);
@@ -758,7 +790,7 @@ async function updateOnce(
     if (companyName !== undefined)
       companyId = (await findOrCreateCompanySync(tx, ctx, companyName)).id;
     let key = current.dedupeKey;
-    if (changesKey && key !== null) {
+    if (rekeys && key !== null) {
       key = dedupeKey(
         companyName ?? current.companyName,
         fields.title ?? current.title,
@@ -793,7 +825,7 @@ async function updateOnce(
         ...(dropForCompany ? { atsJobRef: null } : urlChanged ? { atsJobRef: newRef } : {}),
         ...settled,
         ...(companyName === undefined ? {} : { companyId }),
-        ...(changesKey ? { dedupeKey: key } : {}),
+        ...(rekeys ? { dedupeKey: key } : {}),
         updatedAt: now,
       })
       .where(and(owned(ctx, id), conditionsHold(opts)))
