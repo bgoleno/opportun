@@ -1018,6 +1018,8 @@ const LOG_MESSAGE_ENTRIES: Record<string, readonly AttrKey[]> = {
   'rejected messages not tidied, as the backup before it failed: tried again at the next start': [],
   'rejected messages not all tidied: tried again at the next start': [],
   'classifying a waiting message failed': ['opportun.communication.id'],
+  // One user's turn in the hourly sweep failed; the sweep goes on to the others (#1090).
+  'the hourly sweep could not turn a user’s refused messages': ['user.id'],
   'could not read the message again; classifying on the snippet': [
     'opportun.communication.id',
     'opportun.mail.channel',

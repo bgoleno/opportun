@@ -69,7 +69,7 @@ export async function haveKeys(app: FastifyInstance, c: TestClient): Promise<voi
 export async function refusedKey(app: FastifyInstance, c: TestClient): Promise<void> {
   if ((await aiTarget(app.db, ctxOf(c), 'comms.classify')) === null) await haveKeys(app, c);
   const target = await aiTarget(app.db, ctxOf(c), 'comms.classify');
-  await markKeyRefused(app.db, ctxOf(c), target!, Date.now());
+  await markKeyRefused(app.db, ctxOf(c), 'comms.classify', target!, Date.now());
 }
 
 export interface Stored {

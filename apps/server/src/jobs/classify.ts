@@ -400,7 +400,10 @@ export async function classifyCommunication(
         // The mark and the message's wait together, or neither. With no key when it began, the key it
         // was sent came since.
         if (reason === 'key_rejected') {
-          if (target === null || !(await markRefusedIn(tx, db, ctx, target, callBegan)))
+          if (
+            target === null ||
+            !(await markRefusedIn(tx, db, ctx, 'comms.classify', target, callBegan))
+          )
             return true;
         } else if ((await readClassifyKeyChangedAt(tx, ctx)) > callBegan) return true;
         await setClassifyWait(tx, ctx, row.id, reason);

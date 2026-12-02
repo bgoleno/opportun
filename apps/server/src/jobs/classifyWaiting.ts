@@ -74,9 +74,21 @@ async function turnUnrefused(db: Db, ctx: UserCtx): Promise<void> {
 }
 
 /** Queues a drain for each user with messages waiting, room, and no key the provider refused. */
-export async function sweepWaitingMessages(db: Db): Promise<{ queued: number }> {
+export async function sweepWaitingMessages(
+  db: Db,
+  log?: FastifyBaseLogger | undefined,
+): Promise<{ queued: number }> {
   for (const userId of await usersWithKeyRejected(db)) {
-    await turnUnrefused(db, { userId, isAdmin: false });
+    // One user's error must not leave the users after them unturned for the hour
+    // (https://github.com/bgoleno/opportun/issues/1090). Theirs stay as they were, for the next sweep.
+    try {
+      await turnUnrefused(db, { userId, isAdmin: false });
+    } catch (err) {
+      log?.error(
+        { err, 'user.id': userId },
+        'the hourly sweep could not turn a user’s refused messages',
+      );
+    }
   }
   let queued = 0;
   for (const userId of await usersWithWaitingMessages(db)) {
@@ -248,6 +260,6 @@ export const classifyWaitingSweepJob: JobHandler<Record<string, never>> = {
   payloadSchema: Empty,
   maxAttempts: 3,
   async run(db, _payload, ctx) {
-    await ctx.setResult(await sweepWaitingMessages(db));
+    await ctx.setResult(await sweepWaitingMessages(db, ctx.services.log));
   },
 };
