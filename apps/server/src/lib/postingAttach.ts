@@ -322,6 +322,9 @@ async function attachOnce(
       ifBasis,
       ifState: opts.ifState,
       ...(fill === undefined ? {} : { fill }),
+      // Its identity is the company's and link's (#785): written one at a time with their saves, whatever it
+      // writes besides: before #1075 every attach wrote a link, and so waited.
+      userLock: true,
     });
   } catch (err) {
     if (pasted !== undefined && err instanceof SearchBasisChanged) throw pasteChanged();
