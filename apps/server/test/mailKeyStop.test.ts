@@ -712,6 +712,7 @@ describe('the check’s 401 beside an end (#1073)', () => {
       await markKeyRefused(
         app.db,
         ctxOf(a),
+        'comms.triage',
         (await aiTarget(app.db, ctxOf(a), 'comms.triage'))!,
         Date.now(),
       );

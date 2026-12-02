@@ -132,7 +132,7 @@ export async function gateMessage(db: Db, ctx: UserCtx, input: GateInput): Promi
     // of them is a reason to hide a message from the user, or to refuse the delivery.
     if (target !== null && err instanceof AiUnavailableError && err.keyRejected) {
       // Nor is a mark that cannot be written: the next message's call finds it out again.
-      await markKeyRefused(db, ctx, target, callBegan).catch(() => false);
+      await markKeyRefused(db, ctx, 'comms.triage', target, callBegan).catch(() => false);
     }
     return PASS('unavailable');
   }

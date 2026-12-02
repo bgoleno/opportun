@@ -49,27 +49,28 @@ export async function keyRefused(
 
 /**
  * Marks a call's target as refused, in the caller's transaction, which holds keyChangeScope. False, and
- * nothing is marked, for a call that began before the latest change, or whose target is neither task's
- * any more: it says nothing about what there is now. Kept are the two tasks' present targets that are
- * refused, and no other, so what a policy left behind goes with the next mark.
+ * nothing is marked, for a call that began before the latest change, or whose target is not the calling
+ * task's own any more: it says nothing about what there is now. A task moved to another provider during
+ * its call was refused there, not at the target it began with, even when the other task still uses that
+ * one (https://github.com/bgoleno/opportun/issues/1090). Kept are the two tasks' present targets that
+ * are refused, and no other, so what a policy left behind goes with the next mark.
  */
 export async function markRefusedIn(
   tx: Exec,
   db: Db,
   ctx: UserCtx,
+  task: MailTask,
   target: string,
   callBegan: number,
 ): Promise<boolean> {
   if ((await readClassifyKeyChangedAt(tx, ctx)) > callBegan) return false;
+  if ((await aiTarget(db, ctx, task, tx)) !== target) return false;
   const refused = new Set([...(await readRefused(tx, ctx)), target]);
   const kept = new Set<string>();
   for (const task of MAIL_TASKS) {
     const present = await aiTarget(db, ctx, task, tx);
     if (present !== null && refused.has(present)) kept.add(present);
   }
-  // Neither task would use it any more, and what ends the stop is about to say so (a key is stored before
-  // it does): nor does this call say anything about what there is now.
-  if (!kept.has(target)) return false;
   await racePoint('keyStop.mark');
   await writeSetting(tx, ctx, refusedKey(ctx.userId), [...kept]);
   return true;
@@ -79,12 +80,13 @@ export async function markRefusedIn(
 export async function markKeyRefused(
   db: Db,
   ctx: UserCtx,
+  task: MailTask,
   target: string,
   callBegan: number,
 ): Promise<boolean> {
   return await withTransaction(
     db,
-    async (tx) => await markRefusedIn(tx, db, ctx, target, callBegan),
+    async (tx) => await markRefusedIn(tx, db, ctx, task, target, callBegan),
     { scope: keyChangeScope(ctx) },
   );
 }
