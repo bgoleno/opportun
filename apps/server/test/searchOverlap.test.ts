@@ -39,7 +39,7 @@ vi.mock('../src/repos/opportunities', async (importOriginal) => {
 /** Greenhouse's job endpoint, where a test sets one; nothing else answers. */
 let greenhouse: typeof safeFetch | undefined;
 const fetch = (async (...args: Parameters<typeof safeFetch>) =>
-  greenhouse !== undefined && String(args[0]).includes('boards-api.greenhouse.io')
+  greenhouse !== undefined && new URL(String(args[0])).hostname === 'boards-api.greenhouse.io'
     ? await greenhouse(...args)
     : {
         status: 404,
