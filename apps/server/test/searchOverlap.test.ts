@@ -182,6 +182,9 @@ const entriesOf = async (app: FastifyInstance, id: string) =>
     .filter((e) => e.kind === 'note' || e.kind === 'link')
     .map((e) => e.title);
 const CONFIRMED = "Posting confirmed on the company's board";
+const STOPPED = 'Posting check stopped: the opportunity changed';
+/** A link of no page the opportunity captured. */
+const OTHER_LINK = 'https://careers.examplecorp.example/jobs/another';
 const ATTACHED = 'Job posting attached';
 /** `edited` is only ever said of the user's own words. */
 async function expectTrue(app: FastifyInstance, id: string): Promise<void> {
@@ -992,6 +995,37 @@ describe('a re-capture as a check ends', () => {
     expect(await unfinished(app)).toEqual([]);
     await run(app);
     expect(boardReads).toBe(2);
+  });
+
+  // Anything else is a change of the user's, and stops it as #892 says.
+  it.each([
+    [
+      'a check revived, the link of a page it captured typed in where there was none',
+      { postingState: 'needs_review', postingStateDetail: 'failed', postingUrl: null },
+    ],
+    ['a check started on searching, that link typed in over another', { postingUrl: OTHER_LINK }],
+  ])('%s: stopped', async (_what, over) => {
+    const { app, a } = await boot();
+    const id = await seed(app, a, over);
+    holds = [() => save(a, id, { postingUrl: LINK })];
+    expect(await check(app, a, id)).toBe('needs_review');
+    expect(await stateOf(app, id)).toEqual(['needs_review', 'failed']);
+    expect(await entriesOf(app, id)).toEqual([STOPPED]);
+  });
+
+  it('the captured page’s link put in, and the posting settled before the stop: superseded', async () => {
+    const { app, a } = await boot();
+    const id = await seed(app, a, { postingUrl: null });
+    holds = [() => capture(app, a)];
+    const pause = pauseAt('posting.stopSearch');
+    const [outcome] = await Promise.all([
+      check(app, a, id),
+      whileParked(pause, async () =>
+        expect((await at(a, 'POST', id, '/posting', { text: 'Pasted.' })).statusCode).toBe(200),
+      ),
+    ]);
+    expect(outcome).toBe('superseded');
+    expect(await stateOf(app, id)).toEqual(['confirmed', null]);
   });
 
   it('a revived check that a re-capture overtook while it ran: it is checked again', async () => {
