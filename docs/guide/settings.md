@@ -109,9 +109,9 @@ says it could not be checked. The server refuses a model the key in use cannot r
 policy always names one it can, apart from the unchanged current model and the typed
 OpenAI-compatible one.
 
-![The comms.classify row expanded for editing with provider, model, max output tokens, temperature and price fields](images/settings-ai-model-policy.png)
+![The comms.classify row expanded for editing: a provider menu, a Model menu showing claude-haiku-5-5 marked default, and max output tokens, temperature and price fields](images/settings-ai-model-policy.png)
 
-_Editing one task's model. Set prices for a model without a list price, such as a local one._
+_Editing one task's model, with the models of the key in use in the Model menu. Set prices for a model without a list price, such as a local one._
 
 - **Daily budget**: each task may spend $5.00 per UTC day by estimated cost; once reached,
   that task's calls stop until the next day. The page shows the limit; there is no editor
