@@ -536,10 +536,7 @@ export async function findPosting(
 ): Promise<FindOutcome> {
   await racePoint('posting.search');
   const opp = await getOpportunity(db, ctx, opportunityId);
-  return {
-    ...(await search(db, ctx, opp, sctx, opts)),
-    searchedFor: searchBasisOf(opp),
-  };
+  return { ...(await search(db, ctx, opp, sctx, opts)), searchedFor: searchBasisOf(opp) };
 }
 
 async function search(
