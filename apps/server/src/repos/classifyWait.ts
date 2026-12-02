@@ -213,30 +213,19 @@ export async function usersWithWaitingMessages(
   return rows.map((r) => r.userId);
 }
 
-/**
- * Whether a message of the caller's says their key was refused: nothing is sent until that ends
- * (clearClassifyKeyRejected). Of any age, as that is: a new key's backfill takes old mail too, and each
- * would be sent to a key that is refused.
- */
-export async function classifyKeyRejected(exec: Exec, ctx: UserCtx): Promise<boolean> {
-  const row = await exec
-    .select({ id: communications.id })
+/** Everyone with a message of any age that says their key was refused (the hourly sweep's question). */
+export async function usersWithKeyRejected(db: Db): Promise<string[]> {
+  const rows = await db
+    .selectDistinct({ userId: communications.userId })
     .from(communications)
-    .where(
-      and(
-        ownedBy(communications.userId, ctx),
-        eq(communications.classifyWait, 'key_rejected'),
-        unclassified(),
-      ),
-    )
-    .limit(1)
-    .get();
-  return row !== undefined;
+    .where(eq(communications.classifyWait, 'key_rejected'))
+    .all();
+  return rows.map((r) => r.userId);
 }
 
 /**
- * Ends that stop: what the refused key left waits for a later try, or is too old for one. The caller
- * holds keyChangeScope.
+ * What the refused key left waits for a later try, or is too old for one. The stop itself is
+ * repos/keyStop's. The caller holds keyChangeScope.
  */
 export async function clearClassifyKeyRejected(
   exec: Exec,

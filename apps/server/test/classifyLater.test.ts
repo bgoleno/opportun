@@ -9,6 +9,7 @@ import { communications, jobs } from '../src/db/schema';
 import { ingestInbound } from '../src/jobs/mailIngest';
 import { readSchedules, removeSchedule } from '../src/lib/jobQueue';
 import { useApi } from './api';
+import { haveKeys } from './classifyWaitingFixtures';
 import type { TestClient } from './isolation';
 
 vi.mock('@opportun/ai', async (importOriginal) => {
@@ -130,6 +131,7 @@ describe('mail that could not be classified is classified later, with nobody doi
   it('a key that is refused: one call, and none after', async () => {
     const { app, a } = await boot();
     await onlyTheSweep(app);
+    await haveKeys(app, a);
     classifier(() => {
       throw new AiUnavailableError('provider_error', 'HTTP 401', { keyRejected: true });
     });

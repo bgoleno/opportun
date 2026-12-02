@@ -289,8 +289,10 @@ either opportunity cannot re-propose a pair the user already rejected.
   begins a call only while today's spend on comms.classify is under half of its budget. Gmail is asked
   for the message again, and what it answers is used only if its sender, subject and date are the row's;
   Apple Mail and LinkedIn have the snippet. A sender or a kind of message the user has blocked since is
-  not sent (`blocked`). After a 401 nothing of that user's is sent (`key_rejected`) until a key is added,
-  removed or found good, or the model policy for comms.classify is saved or reset. A result for a message
+  not sent (`blocked`). After a 401 nothing more of that user's is sent to the same provider, address and
+  key, by comms.classify (`key_rejected`) or comms.triage (the message is let through), until a key is
+  added, removed or found good, or the model policy of either task is saved or reset
+  ([#1073](https://github.com/bgoleno/opportun/issues/1073)). A result for a message
   that was classified or rejected meanwhile is not applied.
 - **sync_state**: user_id, integration, cursor (JSON: Gmail historyId etc.),
   last_sync_at, status.

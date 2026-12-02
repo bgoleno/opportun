@@ -19,7 +19,7 @@ import type { ReadAgain } from '../adapters/mailProvider';
 import { withTransaction, type Db } from '../db/client';
 import { decryptSecret } from '../lib/secretBox';
 import { communications, companies, opportunities, roleTargets } from '../db/schema';
-import { buildAiDeps } from '../lib/ai';
+import { aiTarget, buildAiDeps } from '../lib/ai';
 import { senderAddress } from '../lib/mailAddress';
 import { triageMessage, triageSender, type TriageRule } from '../lib/mailTriage';
 import { line } from '../lib/promptText';
@@ -28,7 +28,6 @@ import type { Storage } from '../lib/storage';
 import { triageContext } from '../lib/triageContext';
 import type { UserCtx } from '../repos/base';
 import {
-  classifyKeyRejected,
   readClassifyKeyChangedAt,
   setClassifyFailedIfUnsaid,
   setClassifyWait,
@@ -40,6 +39,7 @@ import {
   type ApplyOutcome,
 } from '../repos/communications';
 import { keyChangeScope } from '../repos/discoveryBudget';
+import { markRefusedIn, targetRefused } from '../repos/keyStop';
 import { getActivePrompt } from '../repos/prompts';
 import { enqueueEnrich } from './opportunityEnrich';
 import { requireService, type JobHandler, type JobServices } from './registry';
@@ -248,17 +248,22 @@ async function blockedSince(
 }
 
 /**
- * Whether the user's calls are stopped (repos/classifyWait classifyKeyRejected), the message then
- * saying so. Decided under the lock that ends a stop: one that had just ended would begin again by a
- * message that read it a moment before, with nothing left to end it.
+ * Whether calls to the target are stopped (repos/keyStop), the message then saying so. Decided under the
+ * lock that ends a stop: else a message that read one a moment before would say so with no stop left,
+ * and nothing to end it.
  */
-async function stopsAtKey(db: Db, ctx: UserCtx, id: string): Promise<boolean> {
-  if (!(await classifyKeyRejected(db, ctx))) return false;
+async function stopsAtKey(
+  db: Db,
+  ctx: UserCtx,
+  id: string,
+  target: string | null,
+): Promise<boolean> {
+  if (!(await targetRefused(db, ctx, target))) return false;
   await racePoint('classify.stopped');
   return await withTransaction(
     db,
     async (tx) => {
-      if (!(await classifyKeyRejected(tx, ctx))) return false;
+      if (!(await targetRefused(tx, ctx, target))) return false;
       await setClassifyWait(tx, ctx, id, 'key_rejected');
       return true;
     },
@@ -341,9 +346,14 @@ export async function classifyCommunication(
   }
   const prompt = await getActivePrompt(db, ctx, 'comms.classify');
   if (prompt === undefined) return { status: 'skipped', reason: 'no_prompt' };
-  // The provider has refused this user's key: each further call would only send it a message more
-  // (#261). It ends with the key, or with another policy for this task (resumeClassifyAfterKeyChange).
-  if (await stopsAtKey(db, ctx, row.id)) return { status: 'skipped', reason: 'key_rejected' };
+  // Before what the call would use is resolved: a change after this says that a 401 is of before it.
+  const callBegan = Date.now();
+  const target = await aiTarget(db, ctx, 'comms.classify');
+  // The provider has refused this key, of this task or of the short check (#1073): each further call
+  // would only send it a message more (#261). It ends with what is called (resumeClassifyAfterKeyChange).
+  if (await stopsAtKey(db, ctx, row.id, target)) {
+    return { status: 'skipped', reason: 'key_rejected' };
+  }
   const {
     text: message,
     body: read,
@@ -364,8 +374,6 @@ export async function classifyCommunication(
     'comms.classify',
   );
   let output: ClassifyOutput;
-  // Before the key is read for this call.
-  const callBegan = Date.now();
   await racePoint('classify.call');
   try {
     output = await runStructured(await buildAiDeps(db, ctx), 'comms.classify', {
@@ -389,7 +397,12 @@ export async function classifyCommunication(
     const stale = await withTransaction(
       db,
       async (tx) => {
-        if ((await readClassifyKeyChangedAt(tx, ctx)) > callBegan) return true;
+        // The mark and the message's wait together, or neither. With no key when it began, the key it
+        // was sent came since.
+        if (reason === 'key_rejected') {
+          if (target === null || !(await markRefusedIn(tx, db, ctx, target, callBegan)))
+            return true;
+        } else if ((await readClassifyKeyChangedAt(tx, ctx)) > callBegan) return true;
         await setClassifyWait(tx, ctx, row.id, reason);
         return false;
       },
