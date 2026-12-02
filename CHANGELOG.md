@@ -9,6 +9,189 @@ when the milestone's work was merged.
 
 ## Unreleased
 
+### Opportunities and posting links
+
+- **An application started while the posting link is being changed is marked as needing another
+  look, or refused with the reason, instead of staying on the old posting unmarked.** Starting an
+  application on an opportunity whose posting link, identity or state changed meanwhile answers 409
+  `posting_changed`, and the Apply page says "This opportunity's posting changed while you were
+  starting the application. Check the posting, then start again." and reads the opportunity again
+  ([#913](https://github.com/bgoleno/opportun/issues/913); PR
+  [#996](https://github.com/bgoleno/opportun/pull/996)).
+- **Postgres: a merge beside the AI dedupe pass no longer ends in a deadlock.** The pass decides a
+  pair in one transaction that takes the user's lock before any row, and reads the pair again once
+  the model has answered. Before, a merge of the pair beside it could be answered 500. A pair
+  decided, deleted or merged meanwhile is left as it is, and no longer counted as a failed pass
+  ([#998](https://github.com/bgoleno/opportun/issues/998); PR
+  [#1000](https://github.com/bgoleno/opportun/pull/1000)).
+- **Merge: an application moved by a merge asks for another review.** The live application of the
+  opportunity that is merged away, if it has not been opened on the employer's site, moves to the
+  kept one and needs another review. Where the kept one is another job than the application was
+  started for, it is marked as a saved link change is. Before, a reviewed application could stay
+  marked reviewed while its hand-off was refused (`review_stale`), and only an edit or a cancel got
+  it out. An application already handed off, submitted or given up only moves
+  ([#1055](https://github.com/bgoleno/opportun/issues/1055); PR
+  [#1061](https://github.com/bgoleno/opportun/pull/1061)).
+- **What you save while a new opportunity from recruiter mail is being filled in is kept.** The
+  details job reads the opportunity again before it writes, and fills only what is still empty: a
+  description, link, location, remote or pay you saved meanwhile is kept, and the timeline note
+  says what was filled, or "Your own description, saved meanwhile, was kept." or "Nothing was
+  filled: the details were there by then." The filled description now counts as the system's own,
+  so a posting check no longer says "You edited this description". A location that would make it
+  another of your opportunities is left out and the rest is written, where the job failed and ended
+  dead
+  ([#1011](https://github.com/bgoleno/opportun/issues/1011); PR
+  [#1065](https://github.com/bgoleno/opportun/pull/1065)).
+- **Posting check and Re-derive: they read the page of the opportunity's own posting.** When pages of
+  other postings of the role were captured into it, the check and Re-derive no longer take one of
+  them for the opportunity's own. They read the newest page of its own posting, and with none, the
+  page of the posting that was captured first. Re-derive's notes name the page ("the page captured
+  from LinkedIn, already on this timeline") and link to it, and the check's note names the site
+  when more than one posting's page is there. The first page that joins an opportunity with no
+  place, no link and nothing behind it is not called another posting, and no "Also posted via"
+  entry is written for it
+  ([#1063](https://github.com/bgoleno/opportun/issues/1063),
+  [#1064](https://github.com/bgoleno/opportun/issues/1064); PR
+  [#1066](https://github.com/bgoleno/opportun/pull/1066)).
+- **An application started while a posting check or an attach changes the job is marked, or not
+  started.** Before, a draft started meanwhile could stay on the old job, unmarked. The posting
+  check, Find posting and an attach that change the job's identity now hold the opportunity first,
+  and a start that finds the posting changed answers 409 `posting_changed`, as for a saved link. A
+  change that fails because a draft was started meanwhile answers 409 `conflict`, with nothing
+  written. SQLite is unchanged
+  ([#961](https://github.com/bgoleno/opportun/issues/961); PR
+  [#1068](https://github.com/bgoleno/opportun/pull/1068)).
+- **Posting check and Find posting: nothing found for a company, title or link you changed is
+  used.** A posting check, Find posting or Re-derive that was under way when you changed the
+  company, title or posting link no longer attaches the old job. The check ends as `needs_review`
+  or `failed` with the timeline note "Posting check stopped: the opportunity changed", naming what
+  changed, and Find posting, a picked row, the confirm and Re-derive answer 409
+  `opportunity_changed` with nothing written. No search is started again by itself
+  ([#892](https://github.com/bgoleno/opportun/issues/892); PR
+  [#1074](https://github.com/bgoleno/opportun/pull/1074)).
+- **Assisted apply: the app and the extension say what a merge did to an application.** An
+  application opened on the employer's site whose opportunity was merged since says so on the
+  Apply page and in the extension ("The opportunity of this application was merged into another
+  after you opened it, so it is no longer filled."), no longer shows steps that say the extension
+  fills it, and offers **Review it again**, which asks first and does not review anything itself.
+  A draft that was opened once says when, and "If you submitted it then, don't send it again.", in
+  place of "nothing was sent". The merge dialog and the possible-duplicate banner say what becomes
+  of a live application. An outcome recorded on the tab left on the merged opportunity goes to
+  the opportunity it is on, and that tab goes to the same step of the kept one. A step whose
+  application was recorded as submitted elsewhere says that and links to it
+  ([#1057](https://github.com/bgoleno/opportun/issues/1057); PR
+  [#1072](https://github.com/bgoleno/opportun/pull/1072)).
+
+### Discovery
+
+- **Discovery: the one-time repair of duplicate keys is gone.** It was for keys made before the
+  first public version. On a new install it ran at the second start and undid keys that are kept on
+  purpose: a lead that a capture gave a location lost the key it keeps, and so did an opportunity
+  whose company was renamed on its own page. A database older than the first public version needs
+  one start of 0.5.0 first, which does the repair. A job of that kind still pending at the upgrade
+  ends as "no handler registered", as for any kind that is gone
+  ([#912](https://github.com/bgoleno/opportun/issues/912); PR
+  [#1052](https://github.com/bgoleno/opportun/pull/1052)).
+- **Discovery and companies: two more one-time repairs of data from before the first public version
+  are gone.** One repaired alert-mail leads and one repaired companies' match keys. On a new install
+  neither changed a row, and each cost a job per user. A company with no key is still found by its
+  name. A database older than the first public version needs one start of 0.5.0 first, which does
+  both, and a job of either kind still pending at the upgrade ends as "no handler registered"
+  ([#1034](https://github.com/bgoleno/opportun/issues/1034); PR
+  [#1059](https://github.com/bgoleno/opportun/pull/1059)).
+- **Discovery: a posting captured again is said to be where it is.** Capture posting answered a job
+  that is already there with "That posting is already in your queue or pipeline.", a dismissed one
+  too. It now says where it is and that nothing was added: in your pipeline (with **View
+  opportunity**), in your review queue, in Decided as dismissed (with **View Decided**), or in
+  Decided, in the Accepted tab, when its opportunity was deleted
+  ([#1053](https://github.com/bgoleno/opportun/issues/1053); PR
+  [#1060](https://github.com/bgoleno/opportun/pull/1060)).
+- **Captures: another posting of a role you track joins its opportunity instead of making a second
+  one.** A capture of the same company and whole title at another place, or with another id at the
+  same place while the opportunity is open, is accepted into the open opportunity and added to its
+  timeline, with one "Also posted via ..." note giving its place and link. Its description is kept
+  only when the opportunity has none, and no link, place, remote or pay is changed. The extension
+  says "Already in your pipeline, at Interested. This page is another posting of that job, and was
+  added to its timeline." One from a closed or dismissed opportunity, or of another level of the
+  title, is still kept apart. For the rare separate opportunity, use New opportunity
+  ([#1037](https://github.com/bgoleno/opportun/issues/1037); PR
+  [#1062](https://github.com/bgoleno/opportun/pull/1062)).
+- **Discovery: dismissing several results at once no longer offers Denied company, which only
+  Opportun itself gives.** The server refuses it from a person (400) when one result, several or a
+  stage move to Dismissed sends it, and the review queue's bulk dialog offers the same ten reasons
+  as the single one. Stored ones are shown as they were, and an import keeps its rows. The guide
+  lists all ten reasons
+  ([#1048](https://github.com/bgoleno/opportun/issues/1048); PR
+  [#1054](https://github.com/bgoleno/opportun/pull/1054)).
+- **Discovery: capturing a denied company's posting says what happened.** The posting is stored as
+  dismissed in Decided, as before, and the Capture posting dialog now says "Initech, Inc. is on your
+  denied list, so the posting was put in Decided as dismissed." with **View Decided**, where it
+  showed "Request failed (invalid_posting)". The server answers 409 `company_denied` with the
+  company's name. A capture that leaves no company or title, or no description for a card being
+  completed, says so and what to do instead of a code
+  ([#1044](https://github.com/bgoleno/opportun/issues/1044); PR
+  [#1051](https://github.com/bgoleno/opportun/pull/1051)).
+
+### Inbox
+
+- **Inbox: mail that arrives while the day's AI budget is spent, or the provider is out, is
+  classified later by itself.** A message whose classification met a spent budget, a missing key or
+  a refused key, or an outage or an unusable answer after three tries, is kept as waiting. Each hour
+  the server tries the waiting messages of the last 30 days again, newest first, one call at a time,
+  and only while the day's spend on classifying is under half of its budget. A message that failed
+  for another reason is tried once a day. A sender or text you have blocked since is not sent and
+  not tried again. A message rejected or classified meanwhile is left alone. Two columns are added
+  to the messages table on the first boot, on SQLite and Postgres
+  ([#1050](https://github.com/bgoleno/opportun/issues/1050); PR
+  [#1058](https://github.com/bgoleno/opportun/pull/1058)).
+
+### Sign-in and settings
+
+- **Settings > Jobs counts every job and filters among all of them, not only the 200 most recent.**
+  The counts come from the server, for every job you may see, whatever the list is filtered or
+  limited to, so an administrator sees the true number of dead jobs and pressing Dead lists them,
+  however much has run since. The page says which jobs it shows and how many there are beyond them,
+  for example "The 200 most recently changed done jobs are shown, newest first. 1,100 more are not."
+  ([#982](https://github.com/bgoleno/opportun/issues/982); PR
+  [#989](https://github.com/bgoleno/opportun/pull/989)).
+
+### Server and database
+
+- **Postgres: a database host that vanishes holds a request, a job or the server's stop for a minute
+  at most for each statement, not some 15 minutes.** A connection that has been silent for the
+  statement timeout plus 30 seconds, while a statement is in flight or the connection is being
+  ended, is cut, and the statement fails as it does for any ended connection. A long statement the
+  database is still running is not cut. A write whose outcome is unknown is not tried again
+  ([#981](https://github.com/bgoleno/opportun/issues/981); PR
+  [#1002](https://github.com/bgoleno/opportun/pull/1002)).
+- **Postgres: a job row left `running` with nothing running it is found and ended without a
+  restart.** It could be left so when a claim's answer was lost with the connection, or when the
+  write that ends a job still failed after the five minutes it is tried for. Every 60 seconds the
+  server now ends the rows `running` under its own worker that it does not have in hand: queued
+  again with the failure's backoff and the attempt counted, or dead at the last attempt. A job that
+  succeeded but whose write was given up is not run again, and a job that runs for hours is never
+  touched. SQLite is unchanged
+  ([#974](https://github.com/bgoleno/opportun/issues/974); PR
+  [#992](https://github.com/bgoleno/opportun/pull/992)).
+- **Server stop: the server stops about a second after its last answer, instead of waiting over a
+  minute for a browser's kept connection.** A connection with nothing to answer is closed as the
+  stop begins, a connection that never sent anything included, and the last answer of any other says
+  `connection: close` and is closed once all of it has been sent, so a download someone is in the
+  middle of is no longer cut. Whatever is still open 65 seconds after the stop is closed as it is
+  ([#1004](https://github.com/bgoleno/opportun/issues/1004); PR
+  [#1012](https://github.com/bgoleno/opportun/pull/1012)).
+- **The Docker image takes its Debian release's security updates.** The runtime image now runs
+  `apt-get upgrade` once as it is built, so it carries the fixes Debian has published for its
+  packages (pam, zlib and libzstd were behind), not only those in the base image's own layers. The
+  release stays Debian 12 (bookworm), and the base image is `node:22-slim` at a newer digest
+  ([#1081](https://github.com/bgoleno/opportun/issues/1081); PR
+  [#1084](https://github.com/bgoleno/opportun/pull/1084)).
+- **Dependencies: `ws`, `minimatch`, `cross-spawn` and `glob` are at their fixed versions.** The
+  lockfile resolves `ws` 8.23.1, `minimatch` 11.0.10, `cross-spawn` 7.1.2 and `glob` 14.0.7, each
+  past a published advisory, with no change of major version
+  ([#1085](https://github.com/bgoleno/opportun/issues/1085); PR
+  [#1084](https://github.com/bgoleno/opportun/pull/1084)).
+
 ## 0.5.1 (2026-11-24)
 
 This release includes everything in
