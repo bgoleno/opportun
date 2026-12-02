@@ -315,3 +315,171 @@ test('reordered with the pointer in the gap beside the column: it keeps its plac
   await expect.poll(async () => (await onScreen(page)).map(([c]) => c)).toEqual(after);
   await expect.poll(async () => [...(await stored(page)).keys()]).toEqual(after);
 });
+
+// https://github.com/bgoleno/opportun/issues/979: dnd-kit drops on what React last rendered of the
+// moves, and React renders a move in a task of its own, which a release can come before (fs2's
+// reading on the issue). A host that is slow, loaded or low on memory makes that task late, WebKit
+// more often than Chromium; here it is made late on purpose, so each drop below is one a late render
+// used to send to the column before. The drop follows the release, in both engines (the webkit
+// project runs these alone).
+test.describe('when React renders a move late (#979)', () => {
+  /** From here on every task React posts to itself waits `ms` first. */
+  async function reactLate(page: Page, ms: number) {
+    await page.evaluate((late) => {
+      const post = MessagePort.prototype.postMessage;
+      MessagePort.prototype.postMessage = function (this: MessagePort, ...args: unknown[]) {
+        setTimeout(() => (post as (...a: unknown[]) => void).apply(this, args), late);
+      };
+    }, ms);
+  }
+
+  /** The release, and what was drawn under it, once the drop has been decided. */
+  async function release(page: Page) {
+    await page.mouse.up();
+    return await lastRelease(page);
+  }
+
+  for (const how of ['one move', 'quick'] as const) {
+    test(`${how === 'quick' ? 'three moves' : 'one move'} onto an end column: it asks for that one`, async ({
+      page,
+    }) => {
+      await board(page, ['Dismissed'], 1280, 1);
+      await reactLate(page, 15);
+      for (const end of ['Dismissed', 'Closed']) {
+        await rest(page);
+        const v = await visible(page, end);
+        const from = await pickUp(page, 'Contoso 0');
+        await moveTo(page, from, { x: (v.left + v.right) / 2, y: v.top + 60 }, how);
+        const r = await release(page);
+        expect(r.drawn, end).toBe(end);
+        const waiting = `${name('Contoso 0')} is waiting for a reason to move to the ${end} column. Choose one in the dialog, or cancel to leave it where it is.`;
+        await announced(page, waiting);
+        await expect(liveRegion(page), end).toHaveText(waiting);
+        await dialogIs(page, true);
+        await page.keyboard.press('Escape');
+        await dialogIs(page, false);
+        expect((await stored(page)).get('Contoso 0'), end).toBe('discovered');
+      }
+    });
+  }
+
+  test('one move onto another column: it moves there', async ({ page }) => {
+    await board(page, ['Dismissed'], 1280, 1);
+    await reactLate(page, 15);
+    const v = await visible(page, 'Interested');
+    const from = await pickUp(page, 'Contoso 0');
+    await moveTo(page, from, { x: (v.left + v.right) / 2, y: v.top + 60 }, 'one move');
+    const r = await release(page);
+    expect(r.drawn).toBe('Interested');
+    await expect(liveRegion(page)).toHaveText(
+      `${name('Contoso 0')} was dropped on the Interested column.`,
+    );
+    await expect.poll(async () => (await stored(page)).get('Contoso 0')).toBe('interested');
+  });
+
+  // dnd-kit starts a drag on the first move past its distance and does not count that move, so a
+  // drag made of that one move only ended where it began (fs2 on #979): in both engines, late or not.
+  test('a whole drag in one move: it lands where it is let go', async ({ page }) => {
+    await board(page, ['Dismissed'], 1280, 1);
+    const box = (await card(page, 'Contoso 0', TITLE).boundingBox())!;
+    const v = await visible(page, 'Interested');
+    await page.mouse.move(box.x + 14, box.y + 14);
+    await page.mouse.down();
+    await page.mouse.move((v.left + v.right) / 2, v.top + 60, { steps: 1 });
+    const r = await release(page);
+    expect(r.drawn).toBe('Interested');
+    await expect.poll(async () => (await stored(page)).get('Contoso 0')).toBe('interested');
+  });
+
+  // The card's own place decides where no column is under the pointer (just under a short one), and
+  // a late render has it one move behind: it is moved with the pointer to where it is let go. Let go
+  // 2 px under the column: WebKit's late render measures the card itself some pixels off (8 here),
+  // so 6 px under, as the test above, the card touched the column without overlapping it.
+  test('one move to just under a short column: it lands there', async ({ page }) => {
+    await board(page, [], 1280, 1);
+    await reactLate(page, 15);
+    const v = await visible(page, 'Interested');
+    const from = await pickUp(page, 'Contoso 0');
+    await moveTo(page, from, { x: (v.left + v.right) / 2 - 60, y: v.bottom + 2 }, 'one move');
+    const r = await release(page);
+    expect(r.drawn).toBeNull();
+    await expect(liveRegion(page)).toHaveText(
+      `${name('Contoso 0')} was dropped on the Interested column.`,
+    );
+    await expect.poll(async () => (await stored(page)).get('Contoso 0')).toBe('interested');
+  });
+
+  // A keyboard drop is where its keys put it: a pointer let go meanwhile says nothing of it.
+  test('a keyboard drop, the mouse let go elsewhere meanwhile: where the keys put it', async ({
+    page,
+  }) => {
+    await board(page, [], 1280, 1);
+    const v = await visible(page, 'Applied');
+    await card(page, 'Contoso 0', TITLE).focus();
+    await page.keyboard.press('Space');
+    await announced(page, `Picked up ${name('Contoso 0')}.`);
+    // Until the sensor hears the arrow (#823): one step right, to Interested.
+    for (let tries = 0; tries < 20; tries++) {
+      await page.keyboard.press('ArrowRight');
+      if (
+        await announced(page, `${name('Contoso 0')} is over the Interested column.`, {
+          timeout: 500,
+        })
+      )
+        break;
+    }
+    await page.mouse.move((v.left + v.right) / 2, v.top + 60);
+    await page.mouse.down();
+    await page.mouse.up();
+    await page.keyboard.press('Space');
+    await expect(liveRegion(page)).toHaveText(
+      `${name('Contoso 0')} was dropped on the Interested column.`,
+    );
+    await expect.poll(async () => (await stored(page)).get('Contoso 0')).toBe('interested');
+  });
+
+  test('let go while the board scrolls itself: the column drawn under the pointer', async ({
+    page,
+  }) => {
+    await board(page, [], 1280, 1);
+    // Later than the others: the scroll moves the column under the pointer every frame.
+    await reactLate(page, 40);
+    let checked = 0;
+    for (const past of [60, 250, 500, 800]) {
+      await rest(page);
+      const chain = await page.evaluate(() => {
+        const a = document.querySelector('[data-board-scroller]')!.getBoundingClientRect();
+        return { right: a.right, top: a.top };
+      });
+      const from = await pickUp(page, 'Contoso 0');
+      const at = { x: chain.right - 24, y: chain.top + 60 };
+      await moveTo(page, from, at, 'hand');
+      // Scrolled that far, and a column under the pointer, not the gap between two.
+      await page.waitForFunction(
+        ([px, p]) =>
+          document.querySelector('[data-board-scroller]')!.scrollLeft >= px &&
+          document
+            .elementsFromPoint(p.x, p.y)
+            .some((el) => el.closest('section[aria-label$=" column"]') !== null),
+        [past, at] as const,
+        { polling: 'raf' },
+      );
+      const r = await release(page);
+      await expect(liveRegion(page)).not.toHaveText(/is over/);
+      const said = (await liveRegion(page).textContent()) ?? '';
+      const ended = /(?:was dropped on|is waiting for a reason to move to) the (.+) column\./.exec(
+        said,
+      )?.[1];
+      // A refusal by the stage rules names no column, and a release that the scroll still took into the
+      // gap between two columns goes to one beside it by the board's own rule: neither says which
+      // column was drawn there.
+      if (ended !== undefined && r.drawn !== null) {
+        expect(ended, `${past} px in: ${said}`).toBe(r.drawn);
+        checked += 1;
+      }
+      // Moved: the next pick-up would not find it in New.
+      if (ended !== undefined && ended !== 'New') break;
+    }
+    expect(checked, 'a drop that went somewhere').toBeGreaterThan(0);
+  });
+});

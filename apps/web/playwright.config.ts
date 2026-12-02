@@ -68,6 +68,13 @@ export default defineConfig({
   },
   projects: [
     { name: 'chromium', testIgnore: 'demo.spec.ts', use: { ...devices['Desktop Chrome'] } },
+    // A board drop decided by the release (#979): what WebKit did wrong most, run there too.
+    {
+      name: 'webkit',
+      testMatch: 'boardPointer.spec.ts',
+      grep: /when React renders a move late/,
+      use: { ...devices['Desktop Safari'] },
+    },
     {
       name: 'demo',
       testMatch: 'demo.spec.ts',
