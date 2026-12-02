@@ -330,6 +330,9 @@ describe('the bound', () => {
     await wait(100);
     expect(s.isEnded()).toBe(false);
     vi.advanceTimersByTime(1);
+    // Nothing after this may move the clock: vi.waitFor (s.ended) advances fake timers on every
+    // look, so a cut that came later than the bound would still be seen there (tl, PR 1077).
+    vi.useRealTimers();
   }
 
   it('a request that takes longer is not cut before it, and is at it', async () => {
