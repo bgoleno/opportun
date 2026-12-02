@@ -40,3 +40,107 @@ describe('the Dockerfile base images (#619)', () => {
     expect(new Set(froms(DOCKERFILE).map((f) => f.image)).size).toBe(1);
   });
 });
+
+// The runtime image takes its Debian release's security updates when it is built
+// (https://github.com/bgoleno/opportun/issues/1081): a node:22-slim digest can carry packages
+// (pam, zlib, libzstd in bookworm) whose fixes bookworm-security already publishes, and a newer
+// digest does not always have them yet. The Image scan fails on such a package.
+
+/** The Dockerfile's instructions, comments dropped and continuation lines joined. */
+function instructions(text: string): string[] {
+  return text
+    .split('\n')
+    .filter((l) => !/^\s*#/.test(l))
+    .join('\n')
+    .replace(/\\\n/g, ' ')
+    .split('\n')
+    .map((l) => l.trim().replace(/\s+/g, ' '))
+    .filter((l) => l !== '');
+}
+
+/** The instructions of one build stage, from its FROM to the next. */
+function stage(text: string, name: string): string[] {
+  const all = instructions(text);
+  const start = all.findIndex(
+    (l) => /^FROM /i.test(l) && l.toLowerCase().endsWith(` as ${name.toLowerCase()}`),
+  );
+  if (start === -1) throw new Error(`no stage ${name}`);
+  const end = all.findIndex((l, i) => i > start && /^FROM /i.test(l));
+  return all.slice(start, end === -1 ? undefined : end);
+}
+
+const UPGRADE = 'apt-get upgrade -y --no-install-recommends';
+
+/**
+ * What keeps the runtime stage from taking the security updates as #1081 asks, one line each;
+ * none when it does. The upgrade is a command of the stage's one apt RUN (no layer of its own,
+ * with an apt-get update and a removal of the lists of its own), after Debian's first
+ * `apt-get update` and before the PGDG source is added (so only Debian's own sources upgrade
+ * anything), and before the apt lists are removed. It is never a dist-upgrade or full-upgrade:
+ * the release does not change here.
+ */
+function securityUpdateProblems(text: string): string[] {
+  const problems: string[] = [];
+  const runs = stage(text, 'runtime').filter((l) => /^RUN /i.test(l));
+  const aptRuns = runs.filter((l) => /\bapt-get\b/.test(l));
+  if (aptRuns.length !== 1) problems.push(`${aptRuns.length} RUN lines call apt-get, not one`);
+  for (const run of runs) {
+    if (/\b(dist-upgrade|full-upgrade)\b/.test(run)) problems.push('a release upgrade');
+  }
+  const commands = (aptRuns[0] ?? '')
+    .slice(4)
+    .split(/&&|\|\||;/)
+    .map((c) => c.trim());
+  const at = (test: (c: string) => boolean) => commands.findIndex(test);
+  const upgrade = at((c) => c === UPGRADE);
+  if (upgrade === -1) {
+    problems.push(`no "${UPGRADE}"`);
+    return problems;
+  }
+  const update = at((c) => c === 'apt-get update');
+  const pgdgSource = at((c) => c.includes('apt.postgresql.org'));
+  const listsRemoved = at((c) => c.startsWith('rm -rf /var/lib/apt/lists'));
+  if (update === -1 || update > upgrade) problems.push('the upgrade comes before apt-get update');
+  if (pgdgSource !== -1 && pgdgSource < upgrade)
+    problems.push('the upgrade comes after PGDG is added');
+  if (listsRemoved !== -1 && listsRemoved < upgrade)
+    problems.push('the upgrade comes after the lists are removed');
+  return problems;
+}
+
+describe('the runtime image takes its release’s security updates (#1081)', () => {
+  it('upgrades in the runtime stage’s apt RUN, after update, before PGDG and the cleanup', () => {
+    expect(securityUpdateProblems(DOCKERFILE)).toEqual([]);
+  });
+
+  // The check itself, on copies of the file: each way of losing the upgrade is caught.
+  it.each([
+    ['the upgrade removed', (t: string) => t.replace(` \\\n && ${UPGRADE}`, '')],
+    [
+      'the upgrade without --no-install-recommends',
+      (t: string) => t.replace(UPGRADE, 'apt-get upgrade -y'),
+    ],
+    ['a dist-upgrade', (t: string) => t.replace(UPGRADE, 'apt-get dist-upgrade -y')],
+    [
+      'the upgrade in a RUN of its own',
+      (t: string) =>
+        t
+          .replace(` \\\n && ${UPGRADE}`, '')
+          .replace('USER opportun', `RUN apt-get update && ${UPGRADE}\nUSER opportun`),
+    ],
+    [
+      'the upgrade after the PGDG source',
+      (t: string) =>
+        t
+          .replace(` \\\n && ${UPGRADE}`, '')
+          .replace(
+            ' \\\n && apt-get install -y --no-install-recommends "postgresql-client',
+            ` \\\n && ${UPGRADE} \\\n && apt-get install -y --no-install-recommends "postgresql-client`,
+          ),
+    ],
+  ])('is caught: %s', (_name, change) => {
+    const changed = change(DOCKERFILE);
+    expect(changed).not.toBe(DOCKERFILE);
+    expect(securityUpdateProblems(changed)).not.toEqual([]);
+  });
+});
