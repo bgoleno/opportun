@@ -38,10 +38,14 @@ import {
 import type { UserCtx } from '../repos/base';
 import { getActivePrompt } from '../repos/prompts';
 import {
+  basisChanges,
   DescriptionChanged,
   getOpportunity,
+  SearchBasisChanged,
   updateOpportunity,
+  type BasisField,
   type OpportunityView,
+  type SearchBasis,
 } from '../repos/opportunities';
 import { HttpError } from '../lib/errors';
 import { descriptionFingerprint } from '../lib/postingFingerprint';
@@ -665,15 +669,20 @@ const isCode = (err: unknown, code: string): boolean =>
  *
  * The description has its fingerprint, as any text the system writes: without one it reads as the
  * user's, and no posting check or Attach would replace it.
+ *
+ * `matchedOn`: the company and title the posting was matched on, as the job read them at its start. Another
+ * by now, nothing is filled, and what changed is answered (https://github.com/bgoleno/opportun/issues/1069):
+ * the posting was found for the old one. Judged on this read, and in the write's own condition (#892).
  */
 async function fillEmpty(
   db: Db,
   ctx: UserCtx,
   opportunityId: string,
+  matchedOn: Pick<SearchBasis, 'companyId' | 'title'>,
   postingUrl: string,
   descriptionMd: string,
   fields: ExtractedFields,
-): Promise<{ filled: string[]; kept: string } | null> {
+): Promise<{ filled: string[]; kept: string } | { changed: BasisField[] } | null> {
   // Its location would make it another opportunity of the user's: the rest is written without it.
   let locationTaken = false;
   for (;;) {
@@ -685,6 +694,8 @@ async function fillEmpty(
       throw err;
     }
     await racePoint('enrich.read');
+    const changed = basisChanges(matchedOn, opp);
+    if (changed.length > 0) return { changed };
     const patch: Parameters<typeof updateOpportunity>[3] = {};
     const filled: string[] = [];
     const writes = opp.descriptionMd === null || opp.descriptionMd === '';
@@ -716,11 +727,19 @@ async function fillEmpty(
     const kept = writes ? '' : ` ${whose} was kept.`;
     if (filled.length === 0) return { filled, kept };
     try {
-      await updateOpportunity(db, ctx, opportunityId, patch, writes ? { ifDescription: opp } : {});
+      await updateOpportunity(db, ctx, opportunityId, patch, {
+        ...(writes ? { ifDescription: opp } : {}),
+        ifBasis: matchedOn,
+      });
       return { filled, kept };
     } catch (err) {
       // Each of these reads again, and only what changed meanwhile brings the first back.
       if (err instanceof DescriptionChanged) continue;
+      // Changed and changed back by then: read again, as for the description.
+      if (err instanceof SearchBasisChanged) {
+        if (err.fields.length > 0) return { changed: err.fields };
+        continue;
+      }
       if (isCode(err, 'duplicate') && patch.location !== undefined) locationTaken = true;
       else if (!isCode(err, 'not_found')) throw err;
     }
@@ -731,6 +750,8 @@ export type EnrichOutcome =
   | { outcome: 'enriched'; postingUrl: string }
   | { outcome: 'no_careers_page' }
   | { outcome: 'no_match'; careersUrl: string }
+  /** The company or title it matched on changed while it ran: nothing filled (#1069). */
+  | { outcome: 'basis_changed'; changed: BasisField[] }
   | { outcome: 'skipped'; reason: 'missing' | 'already_detailed' };
 
 export async function enrichOpportunity(
@@ -825,9 +846,30 @@ export async function enrichOpportunity(
     );
   }
   await racePoint('enrich.extracted');
-  const written = await fillEmpty(db, ctx, opp.id, best.url, fields.descriptionMd, fields);
+  const written = await fillEmpty(
+    db,
+    ctx,
+    opp.id,
+    { companyId: opp.companyId, title: opp.title },
+    best.url,
+    fields.descriptionMd,
+    fields,
+  );
   if (written === null) return { outcome: 'skipped', reason: 'missing' };
   const matched = `Matched "${opp.title}" to ${best.url}`;
+  // Found for the company or title it had: nothing of it is the new one's, its pay included, so neither the
+  // pay note nor the flag below (#1069). The note names them as read, so the user can tell which it was.
+  if ('changed' in written) {
+    const changed = written.changed.join(' and ');
+    await addNote(
+      db,
+      ctx,
+      opp.id,
+      'Posting details not filled',
+      `Matched "${opp.title}" at ${company.name} to ${best.url}, but the ${changed} changed while the posting was read, so nothing was filled from it. Use Find posting to look it up for the new ${changed}.`,
+    );
+    return { outcome: 'basis_changed', changed: written.changed };
+  }
   await addNote(
     db,
     ctx,
