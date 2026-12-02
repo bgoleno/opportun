@@ -1,10 +1,13 @@
 // AI provider key validation: is the key accepted, and can it reach every model the user's
-// effective policies (defaults overlaid with their overrides) name for that provider?
+// effective policies (defaults overlaid with their overrides) name for that provider? It also lists
+// every model the provider reports to the key, from the provider's free list endpoint
+// (https://github.com/bgoleno/opportun/issues/1082).
 // These probes are not tasks: they bypass the task budget and write no task_runs. The key is
 // only ever sent to its own provider and never appears in a result, an error or a log line.
 import {
   assertSafeBaseUrl,
   DEFAULT_POLICIES,
+  OFFICIAL_BASE_URLS,
   PROVIDERS,
   pingModel,
   sanitizeDetail,
@@ -29,10 +32,31 @@ export interface ModelCheck {
   error: string | null;
 }
 
+/**
+ * The models a provider lists to the key, at one endpoint. Ids are untrusted text from that endpoint:
+ * only those of MODEL_ID that do not contain the key are kept, at most MAX_CATALOG_IDS, in the
+ * provider's order.
+ */
+export interface CatalogEntry {
+  /** Null for anthropic and openai; the normalised baseUrl for openai_compatible. */
+  endpoint: string | null;
+  status: 'listed' | 'no_list' | 'failed';
+  ids: string[];
+  /** The distinct ids the provider reported, those dropped or past the cap among them. */
+  total: number;
+  /** Why it is not listed, when it failed: sanitized. */
+  detail: string | null;
+}
+
 export interface KeyValidation {
   ok: boolean;
   provider: string;
   models: ModelCheck[];
+  /**
+   * Every model on the key, one entry per endpoint; [] when there is no endpoint to list. Absent from
+   * a validation stored before it, and where the key was not checked at all.
+   */
+  catalog?: CatalogEntry[];
   /**
    * When the key itself expires. Always null today: no supported provider exposes a key's
    * expiry to the key itself (it is visible only in the provider console), so this is
@@ -49,10 +73,20 @@ export const ModelCheckSchema = z.object({
   error: z.string().nullable(),
 });
 
+export const CatalogEntrySchema = z.object({
+  endpoint: z.string().nullable(),
+  status: z.enum(['listed', 'no_list', 'failed']),
+  ids: z.array(z.string()),
+  total: z.number().int().nonnegative(),
+  detail: z.string().nullable(),
+}) satisfies z.ZodType<CatalogEntry>;
+
 export const KeyValidationSchema = z.object({
   ok: z.boolean(),
   provider: z.string(),
   models: z.array(ModelCheckSchema),
+  // Optional: a row stored before #1082 still reads.
+  catalog: z.array(CatalogEntrySchema).optional(),
   expiresAt: z.number().int().nullable(),
   checkedAt: z.number().int(),
   error: z.string().nullable(),
@@ -61,6 +95,13 @@ export const KeyValidationSchema = z.object({
 const OPENAI_MODELS_URL = 'https://api.openai.com/v1/models';
 const LIST_TIMEOUT_MS = 15_000;
 const MAX_LIST_BYTES = 5 * 1024 * 1024;
+/** At most this many ids are kept per endpoint: the stored row stays small (about 200 KB at worst). */
+export const MAX_CATALOG_IDS = 1000;
+/** An id that is kept: printable ASCII without spaces, as long as the policy form's model field allows. */
+const MODEL_ID = /^[\x21-\x7e]{1,200}$/;
+const ANTHROPIC_VERSION = '2023-06-01';
+/** At most this many pages of one list: ids that are not kept never reach the cap. */
+const MAX_LIST_PAGES = 10;
 const UNVERIFIABLE = 'unverifiable: endpoint has no model list';
 const NOT_LISTED = 'model not available to this key';
 const UNUSABLE =
@@ -105,26 +146,41 @@ function probeModel(provider: ProviderId): string | undefined {
 }
 
 // ---------------------------------------------------------------------------
-// Model lists (openai, openai_compatible)
+// Model lists (every provider's free list endpoint)
 
 type ListResult =
-  | { kind: 'ok'; ids: Set<string> }
-  | { kind: 'auth'; error: string }
+  | {
+      kind: 'ok';
+      /** Every distinct id read: what a task model is looked up in. */
+      ids: Set<string>;
+      /** Those of MODEL_ID that do not contain the key, at most MAX_CATALOG_IDS, in order. */
+      kept: string[];
+    }
+  | { kind: 'auth'; status: number; error: string }
   | { kind: 'unlisted' }
   | { kind: 'error'; error: string };
 
 const ModelList = z.object({ data: z.array(z.object({ id: z.string() })) });
 
-async function listModels(
-  url: string,
-  apiKey: string,
-  providerFetch: typeof fetch,
-): Promise<ListResult> {
+interface ListRequest {
+  url: string;
+  headers: Record<string, string>;
+  /** What is never echoed in an error. */
+  apiKey: string;
+  fetch: typeof fetch;
+  /** The next page's URL, from this one's body; undefined after the last. */
+  next?: (body: unknown) => string | undefined;
+}
+
+type Page = { kind: 'page'; body: unknown; ids: string[] } | Exclude<ListResult, { kind: 'ok' }>;
+
+async function readPage(url: string, req: ListRequest): Promise<Page> {
+  const { apiKey } = req;
   let res: Response;
   try {
-    res = await providerFetch(url, {
+    res = await req.fetch(url, {
       method: 'GET',
-      headers: { authorization: `Bearer ${apiKey}`, accept: 'application/json' },
+      headers: { ...req.headers, accept: 'application/json' },
       // The key must never follow a redirect to another host.
       redirect: 'error',
       signal: AbortSignal.timeout(LIST_TIMEOUT_MS),
@@ -142,6 +198,7 @@ async function listModels(
   if (res.status === 401 || res.status === 403) {
     return {
       kind: 'auth',
+      status: res.status,
       error: sanitizeDetail(`HTTP ${res.status}: ${text}`, apiKey) || `HTTP ${res.status}`,
     };
   }
@@ -153,15 +210,54 @@ async function listModels(
     };
   }
   if (text.length > MAX_LIST_BYTES) return { kind: 'unlisted' };
-  let json: unknown;
+  let body: unknown;
   try {
-    json = JSON.parse(text);
+    body = JSON.parse(text);
   } catch {
     return { kind: 'unlisted' };
   }
-  const parsed = ModelList.safeParse(json);
+  const parsed = ModelList.safeParse(body);
   if (!parsed.success) return { kind: 'unlisted' };
-  return { kind: 'ok', ids: new Set(parsed.data.data.map((m) => m.id)) };
+  return { kind: 'page', body, ids: parsed.data.data.map((m) => m.id) };
+}
+
+/** The whole list, a page at a time, until the last page or the cap. */
+async function listModels(req: ListRequest): Promise<ListResult> {
+  const ids = new Set<string>();
+  const kept: string[] = [];
+  // An endpoint that echoes the key as a model id must not have it stored or shown (sec, #1082).
+  const secrets = [...new Set([req.apiKey, req.apiKey.trim()])].filter((k) => k.length > 0);
+  const keepable = (id: string) => MODEL_ID.test(id) && !secrets.some((k) => id.includes(k));
+  let url: string | undefined = req.url;
+  for (let pages = 1; url !== undefined; pages += 1) {
+    const page = await readPage(url, req);
+    if (page.kind !== 'page') return page;
+    let added = 0;
+    for (const id of page.ids) {
+      if (ids.has(id)) continue;
+      ids.add(id);
+      added += 1;
+      if (kept.length < MAX_CATALOG_IDS && keepable(id)) kept.push(id);
+    }
+    // A page that adds nothing new is not followed: the next would only ask for it again.
+    const done = kept.length >= MAX_CATALOG_IDS || added === 0 || pages >= MAX_LIST_PAGES;
+    url = done ? undefined : req.next?.(page.body);
+  }
+  return { kind: 'ok', ids, kept };
+}
+
+const bearer = (apiKey: string) => ({ authorization: `Bearer ${apiKey}` });
+
+function catalogEntry(endpoint: string | null, list: ListResult): CatalogEntry {
+  switch (list.kind) {
+    case 'ok':
+      return { endpoint, status: 'listed', ids: list.kept, total: list.ids.size, detail: null };
+    case 'unlisted':
+      return { endpoint, status: 'no_list', ids: [], total: 0, detail: null };
+    case 'auth':
+    case 'error':
+      return { endpoint, status: 'failed', ids: [], total: 0, detail: list.error };
+  }
 }
 
 function membership(models: string[], list: ListResult): ModelCheck[] {
@@ -191,66 +287,90 @@ export function openAiModelsUrl(providerFetch: Pick<ProviderFetchOptions, 'baseU
   return base === undefined ? OPENAI_MODELS_URL : `${base}/models`;
 }
 
+type Checked = Pick<KeyValidation, 'ok' | 'models' | 'error'> & { catalog: CatalogEntry[] };
+
 async function validateOpenAi(
   apiKey: string,
   policies: ModelPolicy[],
   providerFetch: ProviderFetchOptions,
-): Promise<Pick<KeyValidation, 'ok' | 'models' | 'error'>> {
+): Promise<Checked> {
   // The OpenAI client's own fetch: its base URL is the operator's, never a user's.
-  const list = await listModels(
-    openAiModelsUrl(providerFetch),
+  const list = await listModels({
+    url: openAiModelsUrl(providerFetch),
+    headers: bearer(apiKey),
     apiKey,
-    providerFetch.officialFetch ?? providerFetch.fetch,
-  );
+    fetch: providerFetch.officialFetch ?? providerFetch.fetch,
+  });
   const models = membership(
     policies.map((p) => p.model),
     list,
   );
+  const catalog = [catalogEntry(null, list)];
   if (list.kind === 'auth' || list.kind === 'error')
-    return { ok: false, models, error: list.error };
-  if (list.kind === 'unlisted') return { ok: false, models, error: 'model list unavailable' };
-  return { ok: true, models, error: null };
+    return { ok: false, models, error: list.error, catalog };
+  if (list.kind === 'unlisted')
+    return { ok: false, models, error: 'model list unavailable', catalog };
+  return { ok: true, models, error: null, catalog };
 }
 
 async function validateCompatible(
   apiKey: string,
   policies: ModelPolicy[],
   providerFetch: ProviderFetchOptions,
-): Promise<Pick<KeyValidation, 'ok' | 'models' | 'error'>> {
-  const byEndpoint = new Map<string, string[]>();
+): Promise<Checked> {
+  // By the address the request goes to, which the entry is stored under: two policies that write
+  // one endpoint two ways (a trailing slash) are one request and one entry.
+  const byEndpoint = new Map<string, { endpoint: string | Error; names: Set<string> }>();
   for (const p of policies) {
     const base = p.baseUrl ?? '';
-    byEndpoint.set(base, [...(byEndpoint.get(base) ?? []), p.model]);
+    let endpoint: string | Error;
+    try {
+      endpoint = assertSafeBaseUrl(base, providerFetch);
+    } catch (err) {
+      endpoint = err instanceof Error ? err : new Error('invalid baseUrl');
+    }
+    const at = typeof endpoint === 'string' ? endpoint : base;
+    const group = byEndpoint.get(at) ?? { endpoint, names: new Set<string>() };
+    group.names.add(p.model);
+    byEndpoint.set(at, group);
   }
   if (byEndpoint.size === 0) {
     return {
       ok: false,
       models: [],
       error: 'unverifiable: no model policy uses an OpenAI-compatible endpoint yet',
+      // A key is not tied to an endpoint: with none named there is nothing to list.
+      catalog: [],
     };
   }
   const models: ModelCheck[] = [];
+  const catalog: CatalogEntry[] = [];
   let error: string | null = null;
-  for (const [base, names] of byEndpoint) {
-    let url: string;
-    try {
-      url = `${assertSafeBaseUrl(base, providerFetch)}/models`;
-    } catch (err) {
-      const msg = sanitizeDetail(err instanceof Error ? err.message : 'invalid baseUrl', apiKey);
+  for (const [base, { endpoint, names }] of byEndpoint) {
+    if (endpoint instanceof Error) {
+      const msg = sanitizeDetail(endpoint.message, apiKey);
       for (const model of names) models.push({ model, ok: false, error: msg });
+      catalog.push({ endpoint: base, status: 'failed', ids: [], total: 0, detail: msg });
       error ??= msg;
       continue;
     }
-    const list = await listModels(url, apiKey, providerFetch.fetch);
-    models.push(...membership(names, list));
+    // Only the endpoints the policies name, the ones the task calls go to (sec, #1082).
+    const list = await listModels({
+      url: `${endpoint}/models`,
+      headers: bearer(apiKey),
+      apiKey,
+      fetch: providerFetch.fetch,
+    });
+    models.push(...membership([...names], list));
+    catalog.push(catalogEntry(endpoint, list));
     // A list that is not there (or not in the standard shape) says nothing against the key.
     if (list.kind === 'auth' || list.kind === 'error') error ??= list.error;
   }
-  return { ok: error === null, models, error };
+  return { ok: error === null, models, error, catalog };
 }
 
 // ---------------------------------------------------------------------------
-// Anthropic: no free endpoint, so one 1-token message per distinct model
+// Anthropic: its free model list, then one 1-token message per distinct model
 
 // An organization-scoped key authenticates but every model call fails with Anthropic's
 // documented "not scoped to a workspace" error. Label that class so the UI names it.
@@ -269,17 +389,25 @@ function workspaceScoped(error: string): string {
  * workspace scoping and a refusal for that model (403, 404, 429) answer per model, and Settings
  * shows each model's answer. A call also shows a key with no credit left, which Anthropic's model
  * list would pass. A key rejected outright stops at the first call.
+ * Before them, the free GET /v1/models lists every model on the key
+ * (https://github.com/bgoleno/opportun/issues/1082); a key it rejects (401) is not called at all.
  * test/aiKeySaveRequests.test.ts counts the requests a save sends.
  */
 async function validateAnthropic(
   apiKey: string,
   policies: ModelPolicy[],
   providerFetch: ProviderFetchOptions,
-): Promise<Pick<KeyValidation, 'ok' | 'models' | 'error'>> {
+): Promise<Checked> {
   const names = policies.map((p) => p.model);
   if (names.length === 0) {
     const probe = probeModel('anthropic');
     if (probe !== undefined) names.push(probe);
+  }
+  const list = await listAnthropic(apiKey, providerFetch);
+  const catalog = [catalogEntry(null, list)];
+  if (list.kind === 'auth' && list.status === 401) {
+    const models = names.map((model) => ({ model, ok: false, error: 'not checked: key rejected' }));
+    return { ok: false, models, error: list.error, catalog };
   }
   const models: ModelCheck[] = [];
   let authenticated = false;
@@ -301,10 +429,38 @@ async function validateAnthropic(
       for (const rest of names.slice(1)) {
         models.push({ model: rest, ok: false, error: 'not checked: key rejected' });
       }
-      return { ok: false, models, error };
+      return { ok: false, models, error, catalog };
     }
   }
-  return { ok: authenticated, models, error: authenticated ? null : firstError };
+  return { ok: authenticated, models, error: authenticated ? null : firstError, catalog };
+}
+
+const AnthropicPage = z.object({
+  has_more: z.boolean().optional(),
+  last_id: z.string().nullish(),
+});
+
+/**
+ * GET {base}/models, the maximum a page at a time, following has_more by after_id (Anthropic's
+ * pagination). The operator's base and the fetch the 1-token calls use: no other host.
+ */
+function listAnthropic(apiKey: string, providerFetch: ProviderFetchOptions): Promise<ListResult> {
+  const base = (providerFetch.baseUrls?.anthropic ?? OFFICIAL_BASE_URLS.anthropic).replace(
+    /\/+$/,
+    '',
+  );
+  const first = `${base}/models?limit=${MAX_CATALOG_IDS}`;
+  return listModels({
+    url: first,
+    headers: { 'x-api-key': apiKey, 'anthropic-version': ANTHROPIC_VERSION },
+    apiKey,
+    fetch: providerFetch.officialFetch ?? providerFetch.fetch,
+    next: (body) => {
+      const page = AnthropicPage.safeParse(body);
+      if (!page.success || page.data.has_more !== true || !page.data.last_id) return undefined;
+      return `${first}&after_id=${encodeURIComponent(page.data.last_id)}`;
+    },
+  });
 }
 
 // ---------------------------------------------------------------------------

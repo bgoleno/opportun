@@ -44,6 +44,7 @@ import {
   useUpdateKeyMeta,
   useValidateKey,
   type AiKey,
+  type CatalogEntry,
   type KeyValidation,
 } from './api';
 import {
@@ -318,6 +319,7 @@ function KeyRow({
               </ul>
             </details>
           )}
+          {k.validation === null ? null : <KeyCatalog v={k.validation} />}
         </div>
       </TableCell>
       <TableCell
@@ -373,6 +375,74 @@ function KeyRow({
         </div>
       </TableCell>
     </TableRow>
+  );
+}
+
+/**
+ * Every model the provider lists to the key, after the task models (#1082): collapsed, as a list can
+ * be long. Shown whatever the check's outcome: an OpenAI-compatible key with one failing endpoint
+ * is not valid, and the other endpoints' lists still count. Only the one list of an Anthropic or
+ * OpenAI key that failed is left out: the row's reason already says why.
+ */
+function KeyCatalog({ v }: { v: KeyValidation }) {
+  if (v.catalog === undefined) {
+    if (!v.ok) return null;
+    return (
+      <span className="text-xs text-muted-foreground">
+        Validate again to list this key&apos;s models.
+      </span>
+    );
+  }
+  const taskModels = new Set(v.models.map((m) => m.model));
+  const shown = v.ok ? v.catalog : v.catalog.filter((e) => e.endpoint !== null);
+  return shown.map((entry) => (
+    <CatalogEntryView key={entry.endpoint ?? ''} entry={entry} taskModels={taskModels} />
+  ));
+}
+
+function CatalogEntryView({
+  entry,
+  taskModels,
+}: {
+  entry: CatalogEntry;
+  taskModels: ReadonlySet<string>;
+}) {
+  const at = entry.endpoint === null ? '' : ` at ${entry.endpoint}`;
+  if (entry.status === 'no_list') {
+    return (
+      <span className="max-w-xs text-xs break-words text-muted-foreground">
+        {entry.endpoint === null
+          ? 'The provider gives no model list.'
+          : `${entry.endpoint} gives no model list.`}
+      </span>
+    );
+  }
+  if (entry.status === 'failed') {
+    return (
+      <span className="max-w-xs text-xs break-words text-muted-foreground">
+        {`Could not read the model list${at}: ${entry.detail ?? 'no reason given'}`}
+      </span>
+    );
+  }
+  return (
+    <details className="text-xs">
+      <summary className="cursor-pointer text-muted-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        {entry.endpoint === null
+          ? `All models on this key (${entry.total})`
+          : `All models${at} (${entry.total})`}
+      </summary>
+      {entry.ids.length < entry.total ? (
+        <p className="mt-1 text-muted-foreground">{`Showing ${entry.ids.length} of ${entry.total}.`}</p>
+      ) : null}
+      <ul className="mt-1 grid max-h-48 gap-0.5 overflow-y-auto">
+        {entry.ids.map((id) => (
+          <li key={id} className="flex items-center gap-2">
+            <span className="font-mono break-all">{id}</span>
+            {taskModels.has(id) ? <span className="text-muted-foreground">task model</span> : null}
+          </li>
+        ))}
+      </ul>
+    </details>
   );
 }
 
