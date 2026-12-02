@@ -432,6 +432,21 @@ describe('the dedupe key and the user’s lock', () => {
     expect((await factsOf(app, id)).dedupeKey).toBe(before.dedupeKey);
   });
 
+  it('a board location over one there already, under a company renamed since: the key as it was', async () => {
+    const { app, a } = await boot();
+    const id = await seed(app, a, { location: 'Boston, MA' });
+    const before = await factsOf(app, id);
+    const row = (await app.db.select().from(opportunities).where(eq(opportunities.id, id)).get())!;
+    await app.db
+      .update(companies)
+      .set({ name: 'Example Robotics' })
+      .where(eq(companies.id, row.companyId))
+      .run();
+    expect((await find(a, id)).json()).toMatchObject({ outcome: 'attached' });
+    const facts = await factsOf(app, id);
+    expect([facts.location, facts.dedupeKey]).toEqual(['Boston, MA', before.dedupeKey]);
+  });
+
   // On Postgres only: SQLite's write transactions run one after another. A paste fills no link and no location,
   // and its write still waits for a company save under way, then sees it (tl on #1101).
   it.runIf(testDialect === 'postgres')(
