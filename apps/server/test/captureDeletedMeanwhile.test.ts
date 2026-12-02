@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { goneOrAsIs } from '../src/lib/captureResolve';
 import { HttpError, notFound } from '../src/lib/errors';
 import { setRaceHook } from '../src/lib/racePoints';
+import { createActivity } from '../src/repos/activities';
 import { useApi } from './api';
 import { testDialect } from './db';
 import { JOB } from './fixtures/capture/pages';
@@ -150,6 +151,25 @@ describe('every other error, and any other 404, is as it was (#1029)', () => {
     const res = await goneOrAsIs(app.db, { userId: a.userId, isAdmin: false }, id, notFound());
     // Gone for this user (it was never theirs), and nothing of the other user's is named.
     expect(res).toMatchObject({ statusCode: 404, code: 'opportunity_deleted', details: undefined });
+  });
+
+  it("another user's note naming the id is never read for this user's kept one", async () => {
+    const { app, a, b } = await boot();
+    const bearer = await token(a);
+    const id = await captured(app, bearer);
+    const keepId = await tracked(a, 'Platform Engineer');
+    // Written first, so a lookup that read every user's notes would meet it before A's merge note.
+    const theirs = await tracked(b, 'Theirs');
+    await createActivity(app.db, { userId: b.userId, isAdmin: false }, theirs, {
+      kind: 'note',
+      title: 'Copied text',
+      bodyMd: `Merged opportunity ${id} into this one.`,
+      occurredAt: Date.now(),
+      participants: [],
+    });
+    await merge(a, keepId, id);
+    const res = await goneOrAsIs(app.db, { userId: a.userId, isAdmin: false }, id, notFound());
+    expect(res).toMatchObject({ code: 'opportunity_deleted', details: { mergedIntoId: keepId } });
   });
 
   it.each([
