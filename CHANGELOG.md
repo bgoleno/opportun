@@ -180,6 +180,17 @@ when the milestone's work was merged.
   middle of is no longer cut. Whatever is still open 65 seconds after the stop is closed as it is
   ([#1004](https://github.com/bgoleno/opportun/issues/1004); PR
   [#1012](https://github.com/bgoleno/opportun/pull/1012)).
+- **The Docker image takes its Debian release's security updates.** The runtime image now runs
+  `apt-get upgrade` once as it is built, so it carries the fixes Debian has published for its
+  packages (pam, zlib and libzstd were behind), not only those in the base image's own layers. The
+  release stays Debian 12 (bookworm), and the base image is `node:22-slim` at a newer digest
+  ([#1081](https://github.com/bgoleno/opportun/issues/1081); PR
+  [#1084](https://github.com/bgoleno/opportun/pull/1084)).
+- **Dependencies: `ws`, `minimatch`, `cross-spawn` and `glob` are at their fixed versions.** The
+  lockfile resolves `ws` 8.23.1, `minimatch` 11.0.10, `cross-spawn` 7.1.2 and `glob` 14.0.7, each
+  past a published advisory, with no change of major version
+  ([#1085](https://github.com/bgoleno/opportun/issues/1085); PR
+  [#1084](https://github.com/bgoleno/opportun/pull/1084)).
 
 ## 0.5.1 (2026-11-24)
 
