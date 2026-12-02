@@ -913,11 +913,14 @@ function boundSilence(client: unknown): void {
   const own = client as ClientInternals;
   stream.setTimeout(silenceMs(own.connectionParameters?.statement_timeout));
   stream.on('timeout', () => {
+    // Asked at the timeout itself: a statement sent after it, in the turn below, is bounded from its
+    // own sending, as its write starts the timer again (https://github.com/bgoleno/opportun/issues/1076).
+    if (own.readyForQuery === true && own._ending !== true) return;
     const heard = stream.bytesRead;
-    // A turn later: a process that stood still reads first what has come meanwhile.
+    // A turn later: a process that stood still reads first what has come meanwhile. One in flight
+    // then is ready for the next only once its answer was read, so what was read is enough to ask.
     setImmediate(() => {
       if (stream.bytesRead !== heard) return;
-      if (own.readyForQuery === true && own._ending !== true) return;
       stream.destroy(new ConnectionSilent(stream.timeout ?? 0));
     });
   });
