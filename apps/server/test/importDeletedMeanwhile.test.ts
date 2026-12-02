@@ -316,4 +316,16 @@ describe('merged into another meanwhile (#1029)', () => {
     const report = await run(app, a, pack('applied'));
     expect(report.errors).toEqual([{ line: 2, message: GONE }]);
   });
+
+  // https://github.com/bgoleno/opportun/issues/1095 (qa on #1092): a merge note about another
+  // opportunity of the user's is not read as this one's.
+  it('deleted while the user holds a merge note about another: deleted or merged, nothing named', async () => {
+    const { app, a } = await boot();
+    const id = await tracked(a);
+    const keepId = await into(a, 'Kept Here');
+    await merge(a, keepId, await into(a, 'Merged Away'));
+    at('import.row.matched', () => remove(a, id));
+    const report = await run(app, a, pack('applied'));
+    expect(report.errors).toEqual([{ line: 2, message: GONE }]);
+  });
 });
