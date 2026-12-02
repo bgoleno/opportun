@@ -3,7 +3,7 @@
 // there). Every message is made up and the provider is mocked.
 import { AiUnavailableError, runStructured, type ModelPolicy } from '@opportun/ai';
 import { eq, like } from 'drizzle-orm';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { communications, secrets, settings, users } from '../src/db/schema';
 import { aiTarget, policyKey, setAiOverride, writeSetting } from '../src/lib/ai';
@@ -826,5 +826,94 @@ describe('the hourly sweep, where what is called has changed with no end (#1073,
     expect(await waitOf(app, other)).toBe('key_rejected');
     expect(await waitOf(app, id!)).toBe('key_rejected');
     expect(await jobsOf(app, 'comms.classify_waiting')).toEqual([]);
+  });
+});
+
+// A refusal marks a target only when the calling task's own present target is that target
+// (https://github.com/bgoleno/opportun/issues/1090, tl on #1089). Here the task is moved to another
+// provider while its call runs, with nothing of what saving it ends run yet (as when the end that
+// follows the save throws): the 401 is of the new provider, not of what both tasks used before.
+describe('a task moved to another provider during its call (#1090)', () => {
+  it('classification’s 401: nothing is marked, and the check goes on', async () => {
+    const { app, a } = await boot();
+    await key(app, a, 'openai');
+    answer({
+      'comms.classify': async () => {
+        if (calls('comms.classify') > 1) return FOLLOW_UP;
+        await uses(app, a, 'comms.classify', OPENAI);
+        throw refused();
+      },
+    });
+    await stored(app, a);
+    await drain(app, a);
+    expect(await readRefused(app.db, ctxOf(a))).toEqual(new Set());
+    expect((await keyRefused(app.db, ctxOf(a), 'comms.triage')).refused).toBe(false);
+    answer({ 'comms.triage': () => NOT });
+    await gate(app, a);
+    expect(calls('comms.triage')).toBe(1);
+  });
+
+  it('the check’s 401: nothing is marked, and classification goes on', async () => {
+    const { app, a } = await boot();
+    await key(app, a, 'openai');
+    answer({
+      'comms.triage': async () => {
+        await uses(app, a, 'comms.triage', OPENAI);
+        throw refused();
+      },
+    });
+    await gate(app, a);
+    expect(await readRefused(app.db, ctxOf(a))).toEqual(new Set());
+    expect((await keyRefused(app.db, ctxOf(a), 'comms.classify')).refused).toBe(false);
+    const id = await stored(app, a);
+    await drain(app, a);
+    expect((await rowOf(app, id)).classification).toBe('follow_up');
+  });
+
+  it('control: a task still on the target it called is marked, as before', async () => {
+    const { app, a } = await boot();
+    answer({ 'comms.triage': throws(refused()) });
+    await gate(app, a);
+    expect((await readRefused(app.db, ctxOf(a))).size).toBe(1);
+  });
+});
+
+// One user's error in the hourly sweep is logged, and the sweep goes on to the users after them
+// (https://github.com/bgoleno/opportun/issues/1090, tl on #1089).
+describe('the hourly sweep, one user failing (#1090)', () => {
+  it('the error is logged, the others are still turned, and theirs are left as they were', async () => {
+    const { app, a, b } = await boot();
+    const ofA = await stored(app, a, { wait: 'key_rejected' });
+    const ofB = await stored(app, b, { wait: 'key_rejected' });
+    // The first user the sweep turns fails there, whichever of the two it is.
+    let failed = false;
+    setRaceHook(async (point) => {
+      if (point !== 'classify.sweep.release' || failed) return;
+      failed = true;
+      throw new Error('made up: this user’s turn fails');
+    });
+    const log = { error: vi.fn(), warn: vi.fn() };
+    await sweepWaitingMessages(app.db, log as unknown as FastifyBaseLogger);
+    expect(failed).toBe(true);
+    const waits = [await waitOf(app, ofA), await waitOf(app, ofB)].sort();
+    expect(waits).toEqual(['key_rejected', 'provider_error']);
+    expect(log.error).toHaveBeenCalledTimes(1);
+    const [fields, message] = log.error.mock.calls[0]!;
+    expect(message).toMatch(/sweep/);
+    expect(fields).toMatchObject({ err: expect.any(Error) });
+    expect([a.userId, b.userId]).toContain((fields as Record<string, unknown>)['user.id']);
+  });
+
+  it('control: with no error, both are turned and nothing is logged', async () => {
+    const { app, a, b } = await boot();
+    const ofA = await stored(app, a, { wait: 'key_rejected' });
+    const ofB = await stored(app, b, { wait: 'key_rejected' });
+    const log = { error: vi.fn(), warn: vi.fn() };
+    await sweepWaitingMessages(app.db, log as unknown as FastifyBaseLogger);
+    expect([await waitOf(app, ofA), await waitOf(app, ofB)]).toEqual([
+      'provider_error',
+      'provider_error',
+    ]);
+    expect(log.error).not.toHaveBeenCalled();
   });
 });
