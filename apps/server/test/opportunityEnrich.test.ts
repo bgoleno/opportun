@@ -1085,6 +1085,7 @@ describe('what is saved while it runs', () => {
   // https://github.com/bgoleno/opportun/issues/1103: saved after the fill read the row, before it writes. What
   // is empty is judged on the row the write holds, and the note names only what was filled.
   it.each([
+    [{ postingUrl: 'https://example.com/mine' }, 'description, location, remote, compensation'],
     [{ location: 'Portland, OR' }, 'description, link, remote, compensation'],
     [{ remote: true }, 'description, link, location, compensation'],
     [{ remote: false }, 'description, link, location, compensation'],
