@@ -9,9 +9,12 @@ import { communications, jobs, taskRuns } from '../src/db/schema';
 import { bodyRefetchFor, type ClassifyOutput } from '../src/jobs/classify';
 import { drainWaitingMessages, type ClassifyDrainOutcome } from '../src/jobs/classifyWaiting';
 import { CLASSIFY_WAITING_KIND } from '../src/lib/mailClassifyQueue';
+import { aiTarget } from '../src/lib/ai';
 import { readSchedules, removeSchedule } from '../src/lib/jobQueue';
+import { putSecret } from '../src/lib/secretBox';
 import type { UserCtx } from '../src/repos/base';
 import { upsertInbound } from '../src/repos/communications';
+import { markKeyRefused } from '../src/repos/keyStop';
 import type { TestClient } from './isolation';
 
 export const MINUTE = 60_000;
@@ -55,6 +58,19 @@ export const shown = (): string[] =>
     .map((c) => c[2].system);
 /** Their subjects. */
 export const asked = (): string[] => shown().map((s) => /^Subject: (.*)$/m.exec(s)?.[1] ?? '');
+
+/** A key of each provider the tests' policies name: only a key can be refused (#1073). */
+export async function haveKeys(app: FastifyInstance, c: TestClient): Promise<void> {
+  for (const provider of ['anthropic', 'openai']) {
+    await putSecret(app.db, ctxOf(c), 'ai_api_key', provider, 'made-up-key-for-a-test');
+  }
+}
+/** The key the classifier would be called with has been refused: its calls are stopped. */
+export async function refusedKey(app: FastifyInstance, c: TestClient): Promise<void> {
+  if ((await aiTarget(app.db, ctxOf(c), 'comms.classify')) === null) await haveKeys(app, c);
+  const target = await aiTarget(app.db, ctxOf(c), 'comms.classify');
+  await markKeyRefused(app.db, ctxOf(c), target!, Date.now());
+}
 
 export interface Stored {
   subject?: string;

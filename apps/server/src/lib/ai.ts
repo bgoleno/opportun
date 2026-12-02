@@ -18,6 +18,7 @@ import {
   type TaskKey,
   type TaskRunRecord,
 } from '@opportun/ai';
+import { createHash } from 'node:crypto';
 import { and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db, Exec } from '../db/client';
@@ -70,9 +71,16 @@ export async function writeSetting(
     .run();
 }
 
+export async function deleteSetting(exec: Exec, ctx: UserCtx, key: string): Promise<void> {
+  await exec
+    .delete(settings)
+    .where(and(eq(settings.key, key), eq(settings.userId, ctx.userId)))
+    .run();
+}
+
 /** The caller's stored override for a task; null when unset or no longer valid. */
 export async function readPolicyOverride(
-  db: Db,
+  db: Exec,
   ctx: UserCtx,
   task: TaskKey,
 ): Promise<ModelPolicy | null> {
@@ -92,10 +100,7 @@ export async function writePolicyOverride(
 }
 
 export async function deletePolicyOverride(db: Db, ctx: UserCtx, task: TaskKey): Promise<void> {
-  await db
-    .delete(settings)
-    .where(and(eq(settings.key, policyKey(task, ctx.userId)), eq(settings.userId, ctx.userId)))
-    .run();
+  await deleteSetting(db, ctx, policyKey(task, ctx.userId));
 }
 
 export async function readBudget(db: Db, ctx: UserCtx): Promise<{ perTaskDailyUsd: number }> {
@@ -121,7 +126,7 @@ async function getProviderKey(db: Db, ctx: UserCtx, provider: string): Promise<s
 
 /** The newest ai_api_key row for a provider (the one AI calls use). */
 async function providerKeyRow(
-  db: Db,
+  db: Exec,
   ctx: UserCtx,
   provider: string,
 ): Promise<{ id: string; expiresAt: number | null } | undefined> {
@@ -137,6 +142,40 @@ async function providerKeyRow(
     )
     .orderBy(desc(secrets.createdAt), desc(secrets.id))
     .get();
+}
+
+/**
+ * What the caller's calls of a task go to and with which key, as one hash, resolved as the call resolves
+ * them: the policy's provider, the address the call uses, and the id of the newest key of the provider
+ * (#1073). Two tasks with the same target are refused together. From ids alone: no key is opened for it.
+ * Null with no key. `exec` is where it reads, in a transaction say; `db` is the app's handle.
+ */
+export async function aiTarget(
+  db: Db,
+  ctx: UserCtx,
+  task: TaskKey,
+  exec: Exec = db,
+  env: NodeJS.ProcessEnv = operatorEnv(),
+): Promise<string | null> {
+  const override = overrides.get(db);
+  const policy =
+    override === undefined
+      ? resolvePolicy(task, await readPolicyOverride(exec, ctx, task))
+      : override.policyFor(task);
+  const key =
+    override === undefined
+      ? (await providerKeyRow(exec, ctx, policy.provider))?.id
+      : 'the override has one key';
+  if (key === undefined) return null;
+  // As createLanguageModel: a policy's own address is used for openai_compatible alone.
+  const address =
+    policy.provider === 'openai_compatible'
+      ? policy.baseUrl
+      : operatorBaseUrls(env)[policy.provider];
+  // Named fields, so that no two targets read alike.
+  return createHash('sha256')
+    .update(JSON.stringify({ provider: policy.provider, address: address ?? null, key }), 'utf8')
+    .digest('hex');
 }
 
 /**
