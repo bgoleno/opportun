@@ -69,6 +69,18 @@ when the milestone's work was merged.
   `opportunity_changed` with nothing written. No search is started again by itself
   ([#892](https://github.com/bgoleno/opportun/issues/892); PR
   [#1074](https://github.com/bgoleno/opportun/pull/1074)).
+- **Assisted apply: the app and the extension say what a merge did to an application.** An
+  application opened on the employer's site whose opportunity was merged since says so on the
+  Apply page and in the extension ("The opportunity of this application was merged into another
+  after you opened it, so it is no longer filled."), no longer shows steps that say the extension
+  fills it, and offers **Review it again**, which asks first and does not review anything itself.
+  A draft that was opened once says when, and "If you submitted it then, don't send it again.", in
+  place of "nothing was sent". The merge dialog and the possible-duplicate banner say what becomes
+  of a live application. An outcome recorded on the tab left on the merged opportunity goes to
+  the opportunity it is on, and that tab goes to the same step of the kept one. A step whose
+  application was recorded as submitted elsewhere says that and links to it
+  ([#1057](https://github.com/bgoleno/opportun/issues/1057); PR
+  [#1072](https://github.com/bgoleno/opportun/pull/1072)).
 
 ### Discovery
 
