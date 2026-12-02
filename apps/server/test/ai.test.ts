@@ -13,6 +13,7 @@ import { buildAiDeps, budgetKey } from '../src/lib/ai';
 import { useApi } from './api';
 import { bool, exec, queryAll, queryOne } from './db';
 import { testApp } from './helpers';
+import { keyLists } from './keyListing';
 import { registerTwoUsers } from './isolation';
 import { processLogger } from '../src/obs/log';
 
@@ -168,6 +169,7 @@ describe('server AiDeps', () => {
   it('the stored per-user policy override and budget are applied', async () => {
     const { app, a } = await boot();
     await addKey(a, 'openai');
+    await keyLists(app, a, 'openai', ['gpt-5.5-mini']);
     const put = await a.request({
       method: 'PUT',
       url: '/api/v1/ai/policies/comms.classify',
@@ -265,11 +267,13 @@ describe('cost estimation against the ledger', () => {
   it('an openai run with a listed model stores a nonzero list-price cost', async () => {
     const { app, a } = await boot();
     await addKey(a, 'openai');
-    await a.request({
+    await keyLists(app, a, 'openai', ['gpt-5.4-mini']);
+    const put = await a.request({
       method: 'PUT',
       url: '/api/v1/ai/policies/comms.classify',
       payload: { provider: 'openai', model: 'gpt-5.4-mini', maxOutputTokens: 500 },
     });
+    expect(put.statusCode, put.body).toBe(200);
     vi.mocked(createLanguageModel).mockReturnValue(
       new MockLanguageModelV4({ doGenerate: ok('{"label":"x"}') }),
     );
@@ -291,11 +295,13 @@ describe('cost estimation against the ledger', () => {
   it('an unlisted model is charged the fallback price, flagged, and trips the budget gate', async () => {
     const { app, a } = await boot();
     await addKey(a, 'anthropic');
-    await a.request({
+    await keyLists(app, a, 'anthropic', ['claude-unlisted-model']);
+    const put = await a.request({
       method: 'PUT',
       url: '/api/v1/ai/policies/capture.extract',
       payload: { provider: 'anthropic', model: 'claude-unlisted-model', maxOutputTokens: 500 },
     });
+    expect(put.statusCode, put.body).toBe(200);
     await exec(
       app,
       'INSERT INTO settings (key, user_id, value, updated_at) VALUES (?, ?, ?, ?)',
@@ -336,7 +342,7 @@ describe('cost estimation against the ledger', () => {
 
 describe('policy routes', () => {
   it('lists defaults, saves an override, and resets it', async () => {
-    const { a, b } = await boot();
+    const { app, a, b } = await boot();
     const list = (await a.request({ method: 'GET', url: '/api/v1/ai/policies' })).json();
     expect(list.budget).toEqual({ perTaskDailyUsd: 5 });
     const tailor = list.items.find((i: { taskKey: string }) => i.taskKey === 'resume.tailor');
@@ -347,6 +353,8 @@ describe('policy routes', () => {
     // Every registered task is listed, so adding one cannot quietly skip the policy UI.
     expect(list.items).toHaveLength(TASK_KEYS.length);
 
+    await addKey(a, 'anthropic');
+    await keyLists(app, a, 'anthropic', ['claude-sonnet-5-5']);
     const put = await a.request({
       method: 'PUT',
       url: '/api/v1/ai/policies/resume.tailor',
@@ -376,7 +384,9 @@ describe('policy routes', () => {
   });
 
   it('saves per-policy price overrides and rejects negative ones', async () => {
-    const { a } = await boot();
+    const { app, a } = await boot();
+    await addKey(a, 'anthropic');
+    await keyLists(app, a, 'anthropic', ['claude-sonnet-5-5']);
     const put = (payload: Record<string, unknown>) =>
       a.request({ method: 'PUT', url: '/api/v1/ai/policies/capture.extract', payload });
     const base = { provider: 'anthropic', model: 'claude-sonnet-5-5', maxOutputTokens: 1000 };
@@ -437,6 +447,8 @@ describe('policy routes', () => {
     const { app } = await testApp({ aiAllowLoopbackHttp: true });
     try {
       const { a } = await registerTwoUsers(app);
+      // An endpoint the key was never checked at takes the model as entered (#1083).
+      await addKey(a, 'openai_compatible');
       const res = await a.request({
         method: 'PUT',
         url: '/api/v1/ai/policies/capture.extract',

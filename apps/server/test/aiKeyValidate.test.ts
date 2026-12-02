@@ -7,7 +7,9 @@ import { setAiOverride, setProviderResolveOverride } from '../src/lib/ai';
 import { captureLogs } from './helpers';
 import { useApi } from './api';
 import type { TestClient } from './isolation';
-import { queryAll, queryOne } from './db';
+import { queryAll, queryOne, type HasDb } from './db';
+import { setPolicy } from './keyListing';
+import type { TaskKey } from '@opportun/ai';
 
 /** A fixed public address (matching safeFetch.test.ts's own PUBLIC_IP convention): every
  *  RFC 2606 fixture host in this file (llm.example.com) is chosen specifically so it never
@@ -75,21 +77,20 @@ async function addKey(c: TestClient, label: string, extra: Record<string, unknow
   return res;
 }
 
-async function putPolicy(c: TestClient, task: string, policy: Record<string, unknown>) {
-  const res = await c.request({
-    method: 'PUT',
-    url: `/api/v1/ai/policies/${task}`,
-    payload: { maxOutputTokens: 500, ...policy },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-}
+/** In place before the key is saved: written without PUT's check of the key (#1083). */
+const putPolicy = (
+  app: HasDb,
+  c: TestClient,
+  task: TaskKey,
+  policy: Parameters<typeof setPolicy>[3],
+) => setPolicy(app, c, task, policy);
 
 describe('openai keys', () => {
   it('lists models once and reports policy models missing from the list', async () => {
     const { app, a } = await boot();
-    await putPolicy(a, 'comms.classify', { provider: 'openai', model: 'gpt-5.5-mini' });
-    await putPolicy(a, 'resume.match', { provider: 'openai', model: 'gpt-6-unreleased' });
-    await putPolicy(a, 'capture.extract', { provider: 'openai', model: 'gpt-5.5-mini' });
+    await putPolicy(app, a, 'comms.classify', { provider: 'openai', model: 'gpt-5.5-mini' });
+    await putPolicy(app, a, 'resume.match', { provider: 'openai', model: 'gpt-6-unreleased' });
+    await putPolicy(app, a, 'capture.extract', { provider: 'openai', model: 'gpt-5.5-mini' });
     fetchMock.mockResolvedValue(json(200, { data: [{ id: 'gpt-5.5-mini' }, { id: 'x' }] }));
 
     const created = await addKey(a, 'openai');
@@ -110,7 +111,7 @@ describe('openai keys', () => {
 
   it('a rejected key is still stored, reported invalid, and its error never echoes the key', async () => {
     const { app, a } = await boot({ logLevel: 'trace' });
-    await putPolicy(a, 'comms.classify', { provider: 'openai', model: 'gpt-5.5-mini' });
+    await putPolicy(app, a, 'comms.classify', { provider: 'openai', model: 'gpt-5.5-mini' });
     fetchMock.mockResolvedValue(
       json(401, { error: { message: `Incorrect API key provided: ${KEY}` } }),
     );
@@ -147,7 +148,7 @@ describe('openai_compatible keys', () => {
   it('an endpoint without a standard model list is reported as unverifiable', async () => {
     const { app, a } = await boot();
     setProviderResolveOverride(app.db, resolvePublic);
-    await putPolicy(a, 'comms.classify', {
+    await putPolicy(app, a, 'comms.classify', {
       provider: 'openai_compatible',
       model: 'llama-4',
       baseUrl: 'https://llm.example.com/v1',
@@ -185,7 +186,7 @@ describe('openai_compatible keys under an AiOverride (issue #13)', () => {
   it("honors the override's own loopback allowance, and validates its policy, not the stored ones", async () => {
     const { app, a } = await boot();
     setProviderResolveOverride(app.db, resolvePublic);
-    await putPolicy(a, 'comms.classify', {
+    await putPolicy(app, a, 'comms.classify', {
       provider: 'openai_compatible',
       model: 'llama-4',
       baseUrl: 'https://llm.example.com/v1',

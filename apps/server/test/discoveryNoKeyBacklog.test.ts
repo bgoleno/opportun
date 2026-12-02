@@ -29,6 +29,7 @@ import { createSource, listResults, setDisposition } from '../src/repos/discover
 import { writeDiscoveryBudget } from '../src/repos/discoveryBudget';
 import { useApi } from './api';
 import type { TestClient } from './isolation';
+import { keyLists } from './keyListing';
 import { runQueuedJob } from './runQueuedJob';
 
 vi.mock('@opportun/ai', async (importOriginal) => {
@@ -347,6 +348,7 @@ describe('#262 criterion 2: "AI is not set up" only while it is true for the cur
 
     const { titles } = providerCharges(app, a);
     await noSweepDue(app);
+    await keyLists(app, a, 'openai', ['gpt-5.5-mini']); // as PUT asks since #1083
     const res = await putRankPolicy(a, 'openai', 'gpt-5.5-mini');
     expect(res.statusCode, res.body).toBe(200);
     expect(await sayNoKey(app, a)).toEqual([]);
@@ -354,13 +356,25 @@ describe('#262 criterion 2: "AI is not set up" only while it is true for the cur
     expect(titles).toEqual([title(1), title(2)]);
   });
 
-  it('a policy change to a provider with no key either: the cards say so again, after one look', async () => {
+  // A policy is not saved for a provider with no key since #1083 (the route refuses it): the policy
+  // is left with none when the provider's only key goes.
+  it('a policy on a provider whose key goes: the cards say so again, after one look', async () => {
     const { app, a } = await boot();
     realRouter();
     await discover(app, a, [1, 2]);
     await noSweepDue(app);
+    const { id } = await putSecret(
+      app.db,
+      ctxOf(a),
+      'ai_api_key',
+      'openai',
+      'made-up-key-for-a-test',
+    );
+    await keyLists(app, a, 'openai', ['gpt-5.5-mini']);
     const res = await putRankPolicy(a, 'openai', 'gpt-5.5-mini');
     expect(res.statusCode, res.body).toBe(200);
+    const gone = await a.request({ method: 'DELETE', url: `/api/v1/secrets/${id}` });
+    expect(gone.statusCode, gone.body).toBe(204);
     await app.jobs.drain();
     expect(await sayNoKey(app, a)).toEqual([title(1), title(2)]);
     // Still unranked, and still in the wait, so the next key that works ranks them.

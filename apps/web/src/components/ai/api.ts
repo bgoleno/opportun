@@ -125,6 +125,8 @@ export interface AiKey {
   expiresAt: number | null;
   createdAt: number;
   validation: KeyValidation | null;
+  /** The newest key of its provider: the one AI calls use (#1083). */
+  inUse: boolean;
 }
 
 export interface CreatedKey {

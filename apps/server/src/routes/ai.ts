@@ -12,9 +12,10 @@ import {
 } from '@opportun/ai';
 import type { FastifyInstance } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
-import { z } from 'zod';
+import { z, ZodError } from 'zod';
 import {
   deletePolicyOverride,
+  providerKeyRow,
   readBudget,
   readPolicyOverride,
   writePolicyOverride,
@@ -22,6 +23,7 @@ import {
 import {
   KeyValidationSchema,
   readKeyValidation,
+  refusedPolicyModel,
   validateAndStoreAiKey,
 } from '../lib/aiKeyValidate';
 import { audit } from '../lib/audit';
@@ -156,6 +158,8 @@ const AiKeySchema = z.object({
   expiresAt: z.number().int().nullable(),
   createdAt: z.number().int(),
   validation: KeyValidationSchema.nullable(),
+  /** The newest key of its provider: the one AI calls use (#1083). */
+  inUse: z.boolean(),
 });
 
 export async function aiRoutes(app: FastifyInstance): Promise<void> {
@@ -305,6 +309,14 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
       const ctx = requireUser(req);
       const { taskKey } = req.params;
       const policy = req.body;
+      // Not only the form's menu: a model the key in use cannot reach is refused here (#1083), as a
+      // field error on `model` like the schema's own.
+      const refused = await refusedPolicyModel(db, ctx, taskKey, policy);
+      if (refused !== null) {
+        throw new ZodError([
+          { code: 'custom', path: ['model'], message: refused, input: policy.model },
+        ]);
+      }
       // baseUrl only means something for openai_compatible; never store it for other providers.
       const stored =
         policy.provider === 'openai_compatible' ? policy : { ...policy, baseUrl: undefined };
@@ -350,7 +362,14 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
     async (req) => {
       const ctx = requireUser(req);
       const items = [];
-      for (const s of (await listSecrets(db, ctx)).filter((x) => x.kind === 'ai_api_key')) {
+      const keys = (await listSecrets(db, ctx)).filter((x) => x.kind === 'ai_api_key');
+      // The same choice AI calls make, not another ordering here.
+      const inUse = new Set<string>();
+      for (const provider of new Set(keys.map((k) => k.label))) {
+        const row = await providerKeyRow(db, ctx, provider);
+        if (row !== undefined) inUse.add(row.id);
+      }
+      for (const s of keys) {
         items.push({
           id: s.id,
           label: s.label,
@@ -358,6 +377,7 @@ export async function aiRoutes(app: FastifyInstance): Promise<void> {
           expiresAt: s.expiresAt,
           createdAt: s.createdAt,
           validation: await readKeyValidation(db, ctx, s.id),
+          inUse: inUse.has(s.id),
         });
       }
       return { items };

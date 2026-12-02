@@ -31,6 +31,7 @@ import {
   waitOf,
 } from './classifyWaitingFixtures';
 import type { TestClient } from './isolation';
+import { keyLists } from './keyListing';
 import { heldApart, pauseAt, whileParked } from './race';
 
 vi.mock('@opportun/ai', async (importOriginal) => {
@@ -119,8 +120,17 @@ const uses = (app: FastifyInstance, c: TestClient, task: Task, policy: ModelPoli
   writeSetting(app.db, ctxOf(c), policyKey(task, c.userId), { ...policy });
 const tomorrow = () => vi.setSystemTime(Date.now() + 1000);
 
-const save = (c: TestClient, task: string, policy: ModelPolicy = POLICY) =>
-  c.request({ method: 'PUT', url: `/api/v1/ai/policies/${task}`, payload: { ...policy } });
+/** A policy saved through its route: its model is on the key in use, as PUT asks since #1083. */
+async function save(app: FastifyInstance, c: TestClient, task: string, policy = POLICY) {
+  await keyLists(app, c, policy.provider, [policy.model]);
+  const res = await c.request({
+    method: 'PUT',
+    url: `/api/v1/ai/policies/${task}`,
+    payload: { ...policy },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+  return res;
+}
 const reset = (c: TestClient, task: string) =>
   c.request({ method: 'DELETE', url: `/api/v1/ai/policies/${task}` });
 const addKey = (c: TestClient, label = 'anthropic') =>
@@ -251,9 +261,9 @@ describe('what ends it, each alone (#1073)', () => {
         return res;
       },
     ],
-    ['the check’s policy saved', (_app, c) => save(c, 'comms.triage')],
+    ['the check’s policy saved', (app, c) => save(app, c, 'comms.triage')],
     ['the check’s policy reset', (_app, c) => reset(c, 'comms.triage')],
-    ['classification’s policy saved', (_app, c) => save(c, 'comms.classify')],
+    ['classification’s policy saved', (app, c) => save(app, c, 'comms.classify')],
     ['classification’s policy reset', (_app, c) => reset(c, 'comms.classify')],
   ];
   it.each(ends)(
@@ -275,13 +285,16 @@ describe('what ends it, each alone (#1073)', () => {
   );
 
   it.each([
-    ['another task’s policy', (c: TestClient) => save(c, 'discovery.rank')],
-    ['a key that is checked and is not good', async (c: TestClient) => c],
+    [
+      'another task’s policy',
+      (app: FastifyInstance, c: TestClient) => save(app, c, 'discovery.rank'),
+    ],
+    ['a key that is checked and is not good', async (_app: FastifyInstance, c: TestClient) => c],
   ])('not %s', async (_n, act) => {
     const { app, a } = await boot();
     answer({ 'comms.triage': throws(refused()) });
     await gate(app, a);
-    if (_n === 'another task’s policy') await act(a);
+    if (_n === 'another task’s policy') await act(app, a);
     else {
       vi.stubGlobal(
         'fetch',
@@ -299,7 +312,7 @@ describe('what ends it, each alone (#1073)', () => {
     await gate(app, a);
     for (const total of [2, 3]) {
       tomorrow();
-      await save(a, 'comms.triage');
+      await save(app, a, 'comms.triage');
       tomorrow();
       await gate(app, a);
       await gate(app, a);
@@ -673,7 +686,7 @@ describe('the check’s 401 beside an end (#1073)', () => {
     answer({
       'comms.triage': async () => {
         tomorrow();
-        await save(a, 'comms.triage');
+        await save(app, a, 'comms.triage');
         throw refused();
       },
     });

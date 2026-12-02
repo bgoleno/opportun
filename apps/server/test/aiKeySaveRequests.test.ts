@@ -8,6 +8,7 @@
 import { DEFAULT_POLICIES, TASK_KEYS } from '@opportun/ai';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useApi } from './api';
+import { setPolicy } from './keyListing';
 import type { TestClient } from './isolation';
 
 const boot = useApi();
@@ -111,16 +112,10 @@ describe('saving an Anthropic key (#828)', () => {
   });
 
   it('sends one when every policy names the same model', async () => {
-    const { a } = await boot();
+    const { app, a } = await boot();
     const model = DEFAULT_POLICIES['comms.triage'].model;
-    for (const task of TASK_KEYS) {
-      const res = await a.request({
-        method: 'PUT',
-        url: `/api/v1/ai/policies/${task}`,
-        payload: { provider: 'anthropic', model, maxOutputTokens: 500 },
-      });
-      expect(res.statusCode, res.body).toBe(200);
-    }
+    // In place before the key is saved, so written without PUT's check of the key (#1083).
+    for (const task of TASK_KEYS) await setPolicy(app, a, task, { provider: 'anthropic', model });
     const seen = fakeAnthropic(listThenMessage);
     await saveKey(a);
     expect(seen).toEqual([
