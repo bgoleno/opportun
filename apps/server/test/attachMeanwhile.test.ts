@@ -233,15 +233,18 @@ describe('what is empty is judged on the row the write holds', () => {
     });
   });
 
-  it('only what the board took is said to be taken', async () => {
+  // A Refetch says what it took (#866): only what the row it wrote still had none of.
+  it('a Refetch says only what the board took', async () => {
     const { app, a } = await boot();
-    const id = await seed(app, a);
+    const id = await seed(app, a, { postingState: 'confirmed', postingStateDetail: null });
     const pause = pauseAt('posting.attach');
-    await Promise.all([
+    const [res] = await Promise.all([
       find(a, id),
       whileParked(pause, () => save(a, id, { location: 'Boston, MA', compNote: '$150k' })),
     ]);
+    expect(res.statusCode, res.body).toBe(200);
     const attached = (await entriesOf(app, id)).find((e) => e.title === 'Job posting attached');
+    expect(attached?.bodyMd ?? '').toMatch(/Took remote from the board\./);
     expect(attached?.bodyMd ?? '').not.toMatch(/location|compensation/);
   });
 });
