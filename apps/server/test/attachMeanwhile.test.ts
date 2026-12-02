@@ -291,6 +291,16 @@ describe('a pasted text with no link', () => {
     ]);
   });
 
+  // No link written is no link changed (tl on #1075): a Refetch's line is not said of a paste.
+  it('over a confirmed posting: the link is not said to be updated', async () => {
+    const { app, a } = await boot();
+    const id = await seed(app, a, { postingState: 'confirmed', postingStateDetail: null });
+    expect((await attach(a, id, { text: 'Pasted.' })).statusCode).toBe(200);
+    const attached = (await entriesOf(app, id)).find((e) => e.title === 'Job posting attached');
+    expect(attached?.bodyMd).toBeDefined();
+    expect(attached?.bodyMd ?? '').not.toMatch(/link was updated/);
+  });
+
   it('control: attached, and the link left as it is', async () => {
     const { app, a } = await boot();
     const id = await seed(app, a);
