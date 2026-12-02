@@ -473,6 +473,49 @@ describe.runIf(testDialect === 'postgres')('a Postgres host that vanishes (#981)
       }
     });
 
+    // Sent in the turn between an idle connection's timer and the look that follows it
+    // (https://github.com/bgoleno/opportun/issues/1076). Not one idle in the pool, which is closed
+    // long before: one checked out, and idle between two statements.
+    describe.each([
+      ['a read', 'SELECT 1 AS v'],
+      ['a write', 'INSERT INTO sent (v) VALUES (1) RETURNING v'],
+    ])('%s sent on an idle connection as its bound runs out', (_, text) => {
+      /** What `send` gives, called as the socket's own timer ends, after the code has heard of it. */
+      const asItRunsOut = <T>(socket: net.Socket, send: () => T) =>
+        new Promise<T>((resolve) => socket.once('timeout', () => resolve(send())));
+      async function idle(t: Awaited<ReturnType<typeof database>>) {
+        const client = await t.pool.connect();
+        cleanups.push(() => client.release(true));
+        await client.query('CREATE TEMP TABLE sent (v int)');
+        return { client, socket: streamOf(client) };
+      }
+
+      it('is answered', async () => {
+        const t = await database();
+        const { client, socket } = await idle(t);
+        arm();
+        const answer = await asItRunsOut(socket, () => {
+          // Its answer is not read before the look: that one turn is the statement's alone.
+          socket.pause();
+          setImmediate(() => socket.resume());
+          return client.query(text);
+        });
+        expect(answer.rows).toEqual([{ v: 1 }]);
+        expect(t.ends).toEqual([]);
+      });
+
+      it('is bounded from its own sending', async () => {
+        const t = await database();
+        const { client, socket } = await idle(t);
+        vanish(t.proxy);
+        arm();
+        const { err, ms } = await asItRunsOut(socket, () => timed(client.query(text)));
+        expect(err).toBeInstanceOf(Error);
+        expect(ms).toBeGreaterThan(BOUND_MS - 100);
+        expect(silences.get(socket)).toBe(2); // idle once, then with it in flight
+      });
+    });
+
     it('a statement still being sent to a slow host', async () => {
       const t = await database();
       const bound = 8_000;
