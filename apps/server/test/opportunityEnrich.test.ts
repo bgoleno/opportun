@@ -1154,13 +1154,19 @@ describe('what is saved while it runs', () => {
     ]);
   });
 
-  // The link is there, so the job's write takes no lock a save of the description needs.
+  // The link, location, remote and pay are there, so the job's write fills none of them and takes no lock a
+  // save of the description needs (#1103: a fill holds the row).
   it.runIf(testDialect === 'postgres')(
     'a description, once the write has read the row: the statement sees it',
     async () => {
       const { app, a } = await boot();
       const id = await opportunity(app, a);
-      await save(a, id, { postingUrl: 'https://example.com/mine', location: 'Portland, OR' });
+      await save(a, id, {
+        postingUrl: 'https://example.com/mine',
+        location: 'Portland, OR',
+        remote: GIVES.remote,
+        compNote: GIVES.compNote,
+      });
       onSlowTransaction(() => undefined); // parked on purpose
       await during(app, a, id, 'opportunities.update.locked', () =>
         save(a, id, { descriptionMd: MINE }),
@@ -1289,8 +1295,14 @@ describe('what is saved while it runs', () => {
       async () => {
         const { app, a } = await boot();
         const id = await opportunity(app, a);
-        // The link and location are there, so the job's write takes no lock the save needs.
-        await save(a, id, { postingUrl: 'https://example.com/mine', location: 'Portland, OR' });
+        // The link, location, remote and pay are there, so the job's write fills none of them and takes no lock
+        // the save needs (#1103: a fill holds the row).
+        await save(a, id, {
+          postingUrl: 'https://example.com/mine',
+          location: 'Portland, OR',
+          remote: GIVES.remote,
+          compNote: GIVES.compNote,
+        });
         onSlowTransaction(() => undefined); // parked on purpose
         let row: unknown;
         const outcome = await during(app, a, id, 'opportunities.update.locked', async () => {
