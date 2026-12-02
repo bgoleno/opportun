@@ -10,6 +10,8 @@ import {
   useSensor,
   useSensors,
   type Announcements,
+  type ClientRect,
+  type CollisionDetection,
   type DragEndEvent,
 } from '@dnd-kit/core';
 import { SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable';
@@ -31,6 +33,7 @@ import { cn } from '@/lib/utils';
 import {
   BOARD_GAP_CLASS,
   BOARD_SCROLLER_ATTR,
+  boardCollision,
   boardKeyboardCoordinates,
   bringIntoView,
   keyboardFirst,
@@ -164,7 +167,59 @@ export function Kanban(props: {
   const columnOfId = useRef<(id: UniqueIdentifier) => string | undefined>(() => undefined);
   // Where a keyboard drag is (#886): shared by the getter and the collision.
   const [step] = useState<KeyboardStep>(() => ({ at: null, column: null }));
-  const [collision] = useState(() => keyboardFirst(step, (id) => columnOfId.current(id)));
+  // A pointer drop is decided by the release (#979). dnd-kit drops on what React last rendered of the
+  // moves, and React renders a move in a task of its own, which the release can come before: on a
+  // loaded host, in WebKit more than Chromium, or for a drag of a single move, which dnd-kit does not
+  // count. So the release's point is kept, and the board's own rule is run on it, on the rectangles
+  // as they are then. A keyboard drop is where its last key put it, as before.
+  const lastCollision = useRef<Parameters<CollisionDetection>[0] | null>(null);
+  const released = useRef<{ x: number; y: number } | null>(null);
+  const byPointer = useRef(false);
+  const [collision] = useState<CollisionDetection>(() => {
+    const rule = keyboardFirst(step, (id) => columnOfId.current(id));
+    const detect: CollisionDetection = (args) => {
+      lastCollision.current = args;
+      return rule(args);
+    };
+    return detect;
+  });
+  useEffect(() => {
+    // Capture, on the window: before dnd-kit's own listener ends the drag.
+    const onUp = (e: PointerEvent) => {
+      released.current = { x: e.clientX, y: e.clientY };
+    };
+    addEventListener('pointerup', onUp, { capture: true });
+    return () => removeEventListener('pointerup', onUp, { capture: true });
+  }, []);
+  /** What a drop lands on: one answer for the drop and its words. */
+  const droppedOn = (over: { id: UniqueIdentifier } | null): UniqueIdentifier | undefined => {
+    const at = released.current;
+    const args = lastCollision.current;
+    if (!byPointer.current || at === null || args === null) return over?.id;
+    const droppableRects = new Map<UniqueIdentifier, ClientRect>();
+    for (const c of args.droppableContainers) {
+      const node = c.node.current;
+      if (node === null) continue;
+      // A plain rectangle, as dnd-kit measures one: a DOMRect's sides are getters, which the board's
+      // rule, spreading a rectangle to clip it, would not copy.
+      const { top, left, right, bottom, width, height } = node.getBoundingClientRect();
+      droppableRects.set(c.id, { top, left, right, bottom, width, height });
+    }
+    // The card follows the pointer: where it was drawn, moved as far as the pointer has since.
+    const from = args.pointerCoordinates ?? at;
+    const dx = at.x - from.x;
+    const dy = at.y - from.y;
+    const r = args.collisionRect;
+    const collisionRect = {
+      ...r,
+      left: r.left + dx,
+      right: r.right + dx,
+      top: r.top + dy,
+      bottom: r.bottom + dy,
+    };
+    return boardCollision({ ...args, pointerCoordinates: at, droppableRects, collisionRect })[0]
+      ?.id;
+  };
   const place = (at: UniqueIdentifier | null) => {
     step.at = at;
     step.column = at === null ? null : (columnOfId.current(at) ?? null);
@@ -250,16 +305,17 @@ export function Kanban(props: {
   const announcements: Announcements = {
     onDragStart: ({ active: a }) => `Picked up ${nameOf(a.id)}.`,
     onDragOver: ({ active: a, over }) => `${nameOf(a.id)} is over ${columnOf(over?.id)}.`,
-    onDragEnd: ({ active: a, over }) => {
-      const drop = dropOf(a.id, over?.id);
+    onDragEnd: ({ active: a, over: rendered }) => {
+      const over = droppedOn(rendered);
+      const drop = dropOf(a.id, over);
       const refused = refusedDrop(drop);
       if (refused !== null) return `${nameOf(a.id)} was not moved. ${refused}`;
       // Closed and Dismissed open the reason dialog: nothing has moved yet, and cancelling
       // leaves it where it is (#432). The outcome is spoken later, in the board's own region.
       if (drop.kind === 'stage' && needsReason(drop.to)) {
-        return `${nameOf(a.id)} is waiting for a reason to move to ${columnOf(over?.id)}. Choose one in the dialog, or cancel to leave it where it is.`;
+        return `${nameOf(a.id)} is waiting for a reason to move to ${columnOf(over)}. Choose one in the dialog, or cancel to leave it where it is.`;
       }
-      return `${nameOf(a.id)} was dropped on ${columnOf(over?.id)}.`;
+      return `${nameOf(a.id)} was dropped on ${columnOf(over)}.`;
     },
     onDragCancel: ({ active: a }) => `Moving ${nameOf(a.id)} was cancelled.`,
   };
@@ -267,7 +323,7 @@ export function Kanban(props: {
   function onDragEnd(e: DragEndEvent) {
     place(null);
     setActiveId(null);
-    const drop = dropOf(e.active.id, e.over?.id);
+    const drop = dropOf(e.active.id, droppedOn(e.over));
     if (drop.kind === 'stage') {
       const { opp, to } = drop;
       props.flow.request({ ...opp, stage: drop.from }, to, (moved) =>
@@ -349,6 +405,8 @@ export function Kanban(props: {
         // A keyboard drag is over its own card until an arrow moves it (#886): at a narrow width
         // the card's centre can be under a pinned column, however the board is scrolled.
         place(e.activatorEvent instanceof KeyboardEvent ? e.active.id : null);
+        byPointer.current = !(e.activatorEvent instanceof KeyboardEvent);
+        released.current = null;
         // A keyboard drag starts with its card in view (#833, qa): a card at the end of a chain
         // column the pinned terminal columns cover (an expanded Dismissed hides the end of Offer)
         // is scrolled into the board's area, so it is over its own column, and announced there.
