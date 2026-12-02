@@ -665,6 +665,8 @@ describe.runIf(sqliteOnly)('the background checkpointer (#383)', () => {
   // writes outlast polls: the worker checkpoints by size as they go, and what is left after its last
   // checkpoint, fewer frames than maxPages, is copied only once the age bound passes. The second case
   // is that order, made every time: one checkpoint during the writes, then fewer frames than maxPages.
+  // A short age bound copies that rest within a poll or two, so neither waits on how fast the host is;
+  // with the default (60 s), the slow order outlasted this test's patience (20 s).
   it.each([
     ['in one burst', false],
     ['with a checkpoint during the writes', true],
@@ -673,7 +675,7 @@ describe.runIf(sqliteOnly)('the background checkpointer (#383)', () => {
     async (_how, checkpointBetween) => {
       const opened = await openTestDb({
         backgroundCheckpoint: true,
-        checkpointerTuning: { maxPages: 200, pollMs: 20 },
+        checkpointerTuning: { maxPages: 200, maxWaitMs: 200, pollMs: 20 },
       });
       try {
         const h = opened.handle as SqliteHandle;
