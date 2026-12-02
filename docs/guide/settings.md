@@ -95,6 +95,20 @@ to a small model and resume tailoring to the most capable one. The pencil on a r
 task's policy: provider, model, max output tokens, temperature, a base URL for
 OpenAI-compatible endpoints, and input and output prices per million tokens.
 
+The **Model** field is a menu of the models on the key AI calls use for the chosen provider (the
+newest key of that provider), as its last check listed them under [Provider
+keys](#ai-provider-keys). Opening the form asks no provider anything. The task's default model is
+marked **default**. A model the task already uses that the key does not list (one retired, or one
+the key lost access to) stays in the menu, marked **not available on the key in use**, and saving
+the form unchanged keeps it. Changing the provider shows that provider's models and clears a model
+of the one before. With no key for the provider, or a key that failed its check, the menu is empty
+and says why, with a link to Provider keys; when the key's models were never listed, or the key
+changed since they were, the form offers **Validate**. For an OpenAI-compatible endpoint that
+gives no model list, or that the key was not checked at yet, you type the model name, and the form
+says it could not be checked. The server refuses a model the key in use cannot reach, so a saved
+policy always names one it can, apart from the unchanged current model and the typed
+OpenAI-compatible one.
+
 ![The comms.classify row expanded for editing with provider, model, max output tokens, temperature and price fields](images/settings-ai-model-policy.png)
 
 _Editing one task's model. Set prices for a model without a list price, such as a local one._

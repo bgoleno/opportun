@@ -59,7 +59,9 @@ import {
   TOMORROW,
   waitOf,
 } from './classifyWaitingFixtures';
+import type { HasDb } from './db';
 import type { TestClient } from './isolation';
+import { keyLists } from './keyListing';
 import { heldApart } from './race';
 
 vi.mock('@opportun/ai', async (importOriginal) => {
@@ -683,12 +685,17 @@ describe('the stop at a refused key, and what ends it', () => {
         headers: { 'content-type': 'application/json' },
       }),
     );
-  const policy = (c: TestClient, task: string) =>
-    c.request({
+  /** A policy saved: the key in use lists its model, as PUT asks since #1083, and it is saved. */
+  async function policy(app: HasDb, c: TestClient, task: string) {
+    await keyLists(app, c, 'openai', ['placeholder-model']);
+    const res = await c.request({
       method: 'PUT',
       url: `/api/v1/ai/policies/${task}`,
       payload: { provider: 'openai', model: 'placeholder-model', maxOutputTokens: 500 },
     });
+    expect(res.statusCode, res.body).toBe(200);
+    return res;
+  }
   const reset = (c: TestClient, task: string) =>
     c.request({ method: 'DELETE', url: `/api/v1/ai/policies/${task}` });
 
@@ -776,7 +783,7 @@ describe('the stop at a refused key, and what ends it', () => {
   it('a model policy for it saved, and one reset', async () => {
     const { app, a } = await boot();
     const was = await stopped(app, a);
-    expect((await policy(a, 'comms.classify')).statusCode).toBe(200);
+    expect((await policy(app, a, 'comms.classify')).statusCode).toBe(200);
     await resumed(app, a, was);
     const again = await stopped(app, a);
     expect((await reset(a, 'comms.classify')).statusCode).toBe(204);
@@ -787,7 +794,7 @@ describe('the stop at a refused key, and what ends it', () => {
   it.each([
     [
       'a key that is not found good',
-      async (a: TestClient) => {
+      async (_app: HasDb, a: TestClient) => {
         const id = await addKey(a);
         return async () => {
           vi.stubGlobal('fetch', modelList(401));
@@ -797,13 +804,19 @@ describe('the stop at a refused key, and what ends it', () => {
     ],
     [
       'another task’s policy',
-      (a: TestClient) => async () => void (await policy(a, 'resume.match')),
+      (app: HasDb, a: TestClient) => async () => void (await policy(app, a, 'resume.match')),
     ],
-    ['ranking’s policy', (a: TestClient) => async () => void (await policy(a, 'discovery.rank'))],
-    ['another task’s reset', (a: TestClient) => async () => void (await reset(a, 'resume.match'))],
+    [
+      'ranking’s policy',
+      (app: HasDb, a: TestClient) => async () => void (await policy(app, a, 'discovery.rank')),
+    ],
+    [
+      'another task’s reset',
+      (_app: HasDb, a: TestClient) => async () => void (await reset(a, 'resume.match')),
+    ],
     [
       'another kind of secret',
-      (a: TestClient) => async () => {
+      (_app: HasDb, a: TestClient) => async () => {
         const res = await a.request({
           method: 'POST',
           url: '/api/v1/secrets',
@@ -815,17 +828,21 @@ describe('the stop at a refused key, and what ends it', () => {
     ],
     [
       'another user’s key and policy',
-      (_a: TestClient, b: TestClient) => async () => {
+      (app: HasDb, _a: TestClient, b: TestClient) => async () => {
         await addKey(b);
-        await policy(b, 'comms.classify');
+        await policy(app, b, 'comms.classify');
       },
     ],
   ] as [
     string,
-    (a: TestClient, b: TestClient) => (() => Promise<void>) | Promise<() => Promise<void>>,
+    (
+      app: HasDb,
+      a: TestClient,
+      b: TestClient,
+    ) => (() => Promise<void>) | Promise<() => Promise<void>>,
   ][])('%s ends nothing', async (_name, make) => {
     const { app, a, b } = await boot();
-    const act = await make(a, b);
+    const act = await make(app, a, b);
     const { ids } = await stopped(app, a);
     await act();
     await still(app, a, ids);
@@ -906,7 +923,7 @@ describe('the stop at a refused key, and what ends it', () => {
     const { app, a } = await boot();
     const { ids } = await stopped(app, a);
     await spend(app, a, 3);
-    await policy(a, 'comms.classify');
+    await policy(app, a, 'comms.classify');
     for (const id of ids) expect(await waitOf(app, id)).toBe('provider_error');
     expect(await drainsQueued(app, a)).toBe(0);
   });
@@ -917,7 +934,7 @@ describe('the stop at a refused key, and what ends it', () => {
     fails(refused());
     for (const calls of [1, 2]) {
       vi.setSystemTime(Date.now() + MINUTE);
-      await policy(a, 'comms.classify');
+      await policy(app, a, 'comms.classify');
       vi.setSystemTime(Date.now() + MINUTE);
       await app.jobs.drain();
       expect(shown()).toHaveLength(calls);
@@ -928,11 +945,13 @@ describe('the stop at a refused key, and what ends it', () => {
 
   it('a 401 of a call that began before a change marks nothing, and is tried with what there is now', async () => {
     const { app, a } = await boot();
+    // The change made during the call is a policy saved, which asks for a key of its provider (#1083).
+    await addKey(a);
     const id = await stored(app, a);
     classifier(async () => {
       if (shown().length > 1) return FOLLOW_UP;
       vi.setSystemTime(Date.now() + 1000);
-      await policy(a, 'comms.classify');
+      await policy(app, a, 'comms.classify');
       throw refused();
     });
     expect(await drain(app, a)).toEqual({ classified: 1, left: 0, stopped: null });
@@ -941,11 +960,13 @@ describe('the stop at a refused key, and what ends it', () => {
 
   it('the same of a first job: tried again by the runner, with its text', async () => {
     const { app, a } = await boot();
+    // The change made during the call is a policy saved, which asks for a key of its provider (#1083).
+    await addKey(a);
     const id = await arrives(app, a);
     classifier(async () => {
       if (shown().length > 1) return FOLLOW_UP;
       vi.setSystemTime(Date.now() + 1000);
-      await policy(a, 'comms.classify');
+      await policy(app, a, 'comms.classify');
       throw refused();
     });
     await app.jobs.drain();
@@ -1009,7 +1030,7 @@ describe('the stop at a refused key, and what ends it', () => {
     setRaceHook(async (point) => {
       if (point !== 'classify.stopped') return;
       setRaceHook(undefined);
-      await policy(a, 'comms.classify');
+      await policy(app, a, 'comms.classify');
     });
     await app.jobs.drain();
     expect((await rowOf(app, id)).classification).toBe('follow_up');

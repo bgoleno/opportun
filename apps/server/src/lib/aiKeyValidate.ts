@@ -15,13 +15,14 @@ import {
   type ModelPolicy,
   type ProviderFetchOptions,
   type ProviderId,
+  type TaskKey,
 } from '@opportun/ai';
 import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import type { Db } from '../db/client';
 import { secrets, settings } from '../db/schema';
 import type { Exec, UserCtx } from '../repos/base';
-import { buildAiDeps, readSetting, writeSetting } from './ai';
+import { buildAiDeps, providerKeyRow, readPolicyOverride, readSetting, writeSetting } from './ai';
 import { usableAiKey } from './aiKeyValue';
 import { notFound } from './errors';
 import { getSecretValue } from './secretBox';
@@ -537,6 +538,61 @@ export async function readKeyValidation(
     await readSetting(db, ctx, keyValidationKey(secretId, ctx.userId)),
   );
   return parsed.success ? parsed.data : null;
+}
+
+const PROVIDER_NAMES: Record<ProviderId, string> = {
+  anthropic: 'Anthropic',
+  openai: 'OpenAI',
+  openai_compatible: 'OpenAI-compatible',
+};
+
+/** An endpoint as a catalog entry names it (validateCompatible); as given when it is no URL. */
+function endpointOf(baseUrl: string | undefined): string | undefined {
+  try {
+    // Only to normalise: whether it may be used was decided by the caller's own rule.
+    return assertSafeBaseUrl(baseUrl, { allowLoopbackHttp: true });
+  } catch {
+    return baseUrl?.trim();
+  }
+}
+
+/**
+ * Why a task may not be given this policy's model, or null when it may
+ * (https://github.com/bgoleno/opportun/issues/1083): the key AI calls use for the provider (the
+ * newest) must list it at its last check. The current policy saved unchanged always may, so a stale
+ * or missing list never blocks it. An OpenAI-compatible endpoint that gives no list, or that the key
+ * was not yet checked at, takes the model as entered: the user set that endpoint themselves. Reads
+ * only stored checks: no request goes to a provider.
+ */
+export async function refusedPolicyModel(
+  db: Db,
+  ctx: UserCtx,
+  taskKey: TaskKey,
+  policy: ModelPolicy,
+): Promise<string | null> {
+  // eslint-disable-next-line security/detect-object-injection -- taskKey is a TaskKey
+  const current = (await readPolicyOverride(db, ctx, taskKey)) ?? DEFAULT_POLICIES[taskKey];
+  const compatible = policy.provider === 'openai_compatible';
+  if (
+    policy.provider === current.provider &&
+    policy.model === current.model &&
+    (!compatible || endpointOf(policy.baseUrl) === endpointOf(current.baseUrl))
+  ) {
+    return null;
+  }
+  const refused = `not available on your ${PROVIDER_NAMES[policy.provider]} key: validate the key, or pick a model from the list`;
+  const key = await providerKeyRow(db, ctx, policy.provider);
+  if (key === undefined) return refused;
+  const validation = await readKeyValidation(db, ctx, key.id);
+  if (compatible) {
+    const endpoint = endpointOf(policy.baseUrl);
+    const entry = validation?.catalog?.find((e) => e.endpoint === endpoint);
+    if (entry === undefined || entry.status === 'no_list') return null;
+    return entry.status === 'listed' && entry.ids.includes(policy.model) ? null : refused;
+  }
+  if (validation?.ok !== true) return refused;
+  const entry = validation.catalog?.find((e) => e.endpoint === null);
+  return entry?.status === 'listed' && entry.ids.includes(policy.model) ? null : refused;
 }
 
 export async function deleteKeyValidation(db: Exec, ctx: UserCtx, secretId: string): Promise<void> {

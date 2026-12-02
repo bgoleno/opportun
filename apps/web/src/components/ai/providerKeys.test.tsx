@@ -44,6 +44,7 @@ function key(id: string, over: Partial<AiKey> = {}): AiKey {
     expiresAt: null,
     createdAt: NOW - 10 * DAY,
     validation: null,
+    inUse: true,
     ...over,
   };
 }

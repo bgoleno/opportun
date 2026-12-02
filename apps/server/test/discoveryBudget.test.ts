@@ -38,7 +38,9 @@ import {
   writeKeyChangedAt,
 } from '../src/repos/discoveryBudget';
 import { useApi } from './api';
+import type { HasDb } from './db';
 import type { TestClient } from './isolation';
+import { keyLists } from './keyListing';
 import { PATIENCE_MS } from './patience';
 import { holdAt } from './race';
 import { runQueuedJob } from './runQueuedJob';
@@ -1239,12 +1241,15 @@ describe('#214 criterion 3: deferred postings are ranked on the next budget day,
             headers: { 'content-type': 'application/json' },
           }),
         );
-      const putPolicy = (c: TestClient, task: string) =>
-        c.request({
+      /** The key in use lists the model first, as PUT asks since #1083. */
+      const putPolicy = async (app: HasDb, c: TestClient, task: string) => {
+        await keyLists(app, c, 'openai', ['placeholder-model']);
+        return await c.request({
           method: 'PUT',
           url: `/api/v1/ai/policies/${task}`,
           payload: { provider: 'openai', model: 'placeholder-model', maxOutputTokens: 500 },
         });
+      };
 
       beforeEach(() => {
         vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('no network in this test')));
@@ -1309,8 +1314,10 @@ describe('#214 criterion 3: deferred postings are ranked on the next budget day,
 
       it('a ranking policy set or removed', async () => {
         const { app, a } = await boot();
+        // Saving an OpenAI policy asks for an OpenAI key (#1083): one is there before the stop.
+        await addKeyId(a);
         await stopped(app, a, 2);
-        const put = await putPolicy(a, 'discovery.rank');
+        const put = await putPolicy(app, a, 'discovery.rank');
         expect(put.statusCode, put.body).toBe(200);
         await noSweepDue(app);
         expect(await reasons(app, a)).toEqual([null, null]);
@@ -1331,8 +1338,10 @@ describe('#214 criterion 3: deferred postings are ranked on the next budget day,
 
       it('another task’s policy leaves them stopped', async () => {
         const { app, a } = await boot();
+        // Saving an OpenAI policy asks for an OpenAI key (#1083): one is there before the stop.
+        await addKeyId(a);
         await stopped(app, a, 2);
-        const put = await putPolicy(a, 'resume.match');
+        const put = await putPolicy(app, a, 'resume.match');
         expect(put.statusCode, put.body).toBe(200);
         const del = await a.request({ method: 'DELETE', url: '/api/v1/ai/policies/resume.match' });
         expect(del.statusCode, del.body).toBe(204);
@@ -1421,8 +1430,13 @@ describe('#214 criterion 3: deferred postings are ranked on the next budget day,
           ],
           [
             'a ranking policy saved',
-            async (_app, c) => async () => {
-              expect((await putPolicy(c, 'discovery.rank')).statusCode).toBe(200);
+            async (app, c) => {
+              // Saving an OpenAI policy asks for an OpenAI key (#1083): one is there, and refused.
+              await addKeyId(c);
+              await rejectedAgain(app, c);
+              return async () => {
+                expect((await putPolicy(app, c, 'discovery.rank')).statusCode).toBe(200);
+              };
             },
           ],
           [
@@ -1633,8 +1647,9 @@ describe('#214 criterion 3: deferred postings are ranked on the next budget day,
 
         it('a ranking policy set', async () => {
           const { app, a } = await boot();
+          await addKeyId(a); // an OpenAI policy asks for an OpenAI key (#1083)
           const failing = resumingFails(app);
-          const res = await putPolicy(a, 'discovery.rank');
+          const res = await putPolicy(app, a, 'discovery.rank');
           expect(failing).toHaveBeenCalled();
           expect(res.statusCode).toBe(500);
           expect(await audited(app, a, 'ai.policy.updated')).toBe(1);

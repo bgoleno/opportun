@@ -25,6 +25,8 @@ function setup() {
   };
   const api = mockApi({
     'GET /ai/policies': () => data,
+    // No key: the default model is kept as it is (#1083).
+    'GET /ai/keys': () => ({ items: [] }),
     'PUT /ai/policies/comms.classify': (call: { body: unknown }) => ({
       ...data.items[0],
       override: call.body,

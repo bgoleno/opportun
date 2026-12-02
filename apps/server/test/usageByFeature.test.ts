@@ -12,6 +12,7 @@ import { createLanguageModel } from '../../../packages/ai/src/providers';
 import { buildAiDeps } from '../src/lib/ai';
 import { taskRuns } from '../src/db/schema';
 import { useApi } from './api';
+import { keyLists } from './keyListing';
 
 // The provider is always mocked: no network calls and no real keys in tests.
 vi.mock('../../../packages/ai/src/providers', async (importOriginal) => {
@@ -329,6 +330,7 @@ describe('GET /ai/usage: the price at the time of the call (#341)', () => {
       payload: { kind: 'ai_api_key', label: 'openai', value: KEY },
     });
     expect(added.statusCode).toBe(201);
+    await keyLists(app, a, 'openai', ['gpt-5.4-mini']); // as PUT asks since #1083
     const put = await a.request({
       method: 'PUT',
       url: '/api/v1/ai/policies/comms.classify',

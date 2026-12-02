@@ -15,7 +15,8 @@ interface ControlProps {
 export function FormField(props: {
   label: string;
   error?: string | undefined;
-  hint?: string;
+  /** Text, or a short line with a link or a button in it. */
+  hint?: ReactNode;
   className?: string;
   children: (control: ControlProps) => ReactElement;
   labelSuffix?: ReactNode;
