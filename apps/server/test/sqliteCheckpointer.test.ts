@@ -660,26 +660,46 @@ describe.runIf(sqliteOnly)('the background checkpointer (#383)', () => {
     }
   });
 
-  it("after the worker's checkpoint, the next write reuses the WAL from its start", async () => {
-    const opened = await openTestDb({
-      backgroundCheckpoint: true,
-      checkpointerTuning: { maxPages: 200, pollMs: 20 },
-    });
-    try {
-      const h = opened.handle as SqliteHandle;
-      const pageSize = Number(h.sqlite.pragma('page_size', { simple: true }));
-      await write(h, 300);
-      await until(() => {
-        const index = readWalIndex(shmOf(opened.dataDir), pageSize);
-        return index !== undefined && index.nBackfill === index.mxFrame && index.mxFrame > 0;
+  // However fast the host writes (https://github.com/bgoleno/opportun/issues/1098). On a quick host
+  // the 300 rows are written within one poll and one checkpoint copies them all. On a slow one the
+  // writes outlast polls: the worker checkpoints by size as they go, and what is left after its last
+  // checkpoint, fewer frames than maxPages, is copied only once the age bound passes. The second case
+  // is that order, made every time: one checkpoint during the writes, then fewer frames than maxPages.
+  // A short age bound copies that rest within a poll or two, so neither waits on how fast the host is;
+  // with the default (60 s), the slow order outlasted this test's patience (20 s).
+  it.each([
+    ['in one burst', false],
+    ['with a checkpoint during the writes', true],
+  ])(
+    "after the worker's checkpoint, the next write reuses the WAL from its start (%s)",
+    async (_how, checkpointBetween) => {
+      const opened = await openTestDb({
+        backgroundCheckpoint: true,
+        checkpointerTuning: { maxPages: 200, maxWaitMs: 200, pollMs: 20 },
       });
-      const full = readWalIndex(shmOf(opened.dataDir), pageSize)!;
-      await write(h, 1);
-      expect(readWalIndex(shmOf(opened.dataDir), pageSize)!.mxFrame).toBeLessThan(full.mxFrame);
-    } finally {
-      await opened.close();
-    }
-  });
+      try {
+        const h = opened.handle as SqliteHandle;
+        const pageSize = Number(h.sqlite.pragma('page_size', { simple: true }));
+        if (checkpointBetween) {
+          // About 3 frames a row: 100 rows pass maxPages, and the 10 after the checkpoint do not.
+          await write(h, 100);
+          await until(() => h.checkpointer!.checkpoints >= 1);
+          await write(h, 10);
+        } else {
+          await write(h, 300);
+        }
+        await until(() => {
+          const index = readWalIndex(shmOf(opened.dataDir), pageSize);
+          return index !== undefined && index.nBackfill === index.mxFrame && index.mxFrame > 0;
+        });
+        const full = readWalIndex(shmOf(opened.dataDir), pageSize)!;
+        await write(h, 1);
+        expect(readWalIndex(shmOf(opened.dataDir), pageSize)!.mxFrame).toBeLessThan(full.mxFrame);
+      } finally {
+        await opened.close();
+      }
+    },
+  );
 
   it("the worker's connection runs with the sync settings it is given", async () => {
     const opened = await openTestDb();

@@ -127,6 +127,23 @@ describe(`a capture of an opportunity deleted after its first transaction (${tes
     },
   );
 
+  // https://github.com/bgoleno/opportun/issues/1095 (qa on #1092): a merge note about another
+  // opportunity of the user's is not read as this one's.
+  it.each(POINTS)(
+    'deleted at %s while the user holds a merge note about another: nothing named',
+    async (point) => {
+      const { app, a } = await boot();
+      const bearer = await token(a);
+      const id = await captured(app, bearer);
+      const keepId = await tracked(a, 'Platform Engineer');
+      await merge(a, keepId, await tracked(a, 'Merged Away'));
+      at(point, () => remove(a, id));
+      const res = await push(app, bearer);
+      expect(res.statusCode, res.body).toBe(404);
+      expect(res.json()).toEqual({ error: { code: 'opportunity_deleted' } });
+    },
+  );
+
   it('control: nobody deletes it, and the capture is saved', async () => {
     const { app, a } = await boot();
     const bearer = await token(a);
