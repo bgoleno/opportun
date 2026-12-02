@@ -3,7 +3,7 @@
 // pasted text with no link writes no link, and a paste is refused (409) once the link it was made beside,
 // or the company a Greenhouse identity was proven for, is another (tl on #1075).
 import { runStructured } from '@opportun/ai';
-import type { NormalizedPosting } from '@opportun/core';
+import { dedupeKey, type NormalizedPosting } from '@opportun/core';
 import { and, eq } from 'drizzle-orm';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -12,14 +12,16 @@ import {
   resetSources,
   type DiscoverySource,
 } from '../src/adapters/discoverySource';
+import { onSlowTransaction } from '../src/db/gate';
 import { activities, companies, opportunities } from '../src/db/schema';
 import { descriptionFingerprint } from '../src/lib/postingFingerprint';
 import type { safeFetch } from '../src/lib/safeFetch';
 import { createCompany } from '../src/repos/companies';
 import { createOpportunity } from '../src/repos/opportunities';
 import { useApi } from './api';
+import { testDialect } from './db';
 import type { TestClient } from './isolation';
-import { pauseAt, whileParked } from './race';
+import { pauseAt, someoneBlocked, whileParked } from './race';
 
 vi.mock('@opportun/ai', async (orig) => ({
   ...(await orig<typeof import('@opportun/ai')>()),
@@ -392,4 +394,69 @@ describe('a pasted text over a careers link Greenhouse is asked about', () => {
       verifiedVia: 'gh_jid',
     });
   });
+});
+
+// tl and qa on https://github.com/bgoleno/opportun/pull/1101: what the key and the user's lock are decided on.
+describe('the dedupe key and the user’s lock', () => {
+  it('a location the board fills writes the key that names it', async () => {
+    const { app, a } = await boot();
+    const id = await seed(app, a);
+    expect((await find(a, id)).json()).toMatchObject({ outcome: 'attached' });
+    const facts = await factsOf(app, id);
+    expect([facts.location, facts.dedupeKey]).toEqual([
+      'Remote',
+      dedupeKey('Example Corp', TITLE, 'Remote'),
+    ]);
+  });
+
+  // tl's probe: a company rename leaves its opportunities' keys as they were, and an attach that fills no
+  // location makes no key of its own.
+  it('nothing filled, under a company renamed since: attached, and the key as it was', async () => {
+    const { app, a } = await boot();
+    const id = await seed(app, a);
+    const before = await factsOf(app, id);
+    expect(before.dedupeKey).not.toBeNull();
+    const row = (await app.db.select().from(opportunities).where(eq(opportunities.id, id)).get())!;
+    await app.db
+      .update(companies)
+      .set({ name: 'Example Robotics' })
+      .where(eq(companies.id, row.companyId))
+      .run();
+    await createOpportunity(app.db, ctxOf(a), {
+      companyName: 'Example Robotics',
+      title: TITLE,
+      sourceKind: 'discovery',
+    });
+    const res = await attach(a, id, { text: 'Pasted.' });
+    expect(res.statusCode, res.body).toBe(200);
+    expect((await factsOf(app, id)).dedupeKey).toBe(before.dedupeKey);
+  });
+
+  // On Postgres only: SQLite's write transactions run one after another. A paste fills no link and no location,
+  // and its write still waits for a company save under way, then sees it (tl on #1101).
+  it.runIf(testDialect === 'postgres')(
+    'a paste over a careers link, the company being saved: refused, and no identity under the new company',
+    async () => {
+      const { app, a } = await boot();
+      const id = await seed(app, a, { postingUrl: CAREERS });
+      hasJob = true;
+      onSlowTransaction(() => undefined); // parked on purpose
+      const pause = pauseAt('opportunities.update.locked');
+      const saving = save(a, id, { companyName: 'Other Corp' });
+      await pause.reached;
+      const pasting = attach(a, id, { text: 'Pasted.' });
+      const blocked = await someoneBlocked(app);
+      pause.release();
+      const [res] = await Promise.all([pasting, saving]);
+      expect(blocked).toBe(true);
+      expect(res.statusCode, res.body).toBe(409);
+      expect(res.json()).toMatchObject({ error: { code: 'opportunity_changed' } });
+      const facts = await factsOf(app, id);
+      expect([facts.companyId, facts.atsJobRef, facts.descriptionMd]).toEqual([
+        'Other Corp',
+        null,
+        CAPTURED,
+      ]);
+    },
+  );
 });
