@@ -91,11 +91,25 @@ export interface ModelCheck {
   error: string | null;
 }
 
+/** The models a provider lists to a key at one endpoint. Ids come from the provider: text only. */
+export interface CatalogEntry {
+  /** Null for Anthropic and OpenAI; the endpoint's address for OpenAI-compatible. */
+  endpoint: string | null;
+  status: 'listed' | 'no_list' | 'failed';
+  /** At most 1000, in the provider's order. */
+  ids: string[];
+  /** How many the provider reported. */
+  total: number;
+  detail: string | null;
+}
+
 /** The server's last check of a provider key. Error strings come from providers: text only. */
 export interface KeyValidation {
   ok: boolean;
   provider: string;
   models: ModelCheck[];
+  /** Every model on the key (#1082); absent from a check stored before it. */
+  catalog?: CatalogEntry[];
   /** Always null today: no provider exposes a key's expiry to the key itself. */
   expiresAt: number | null;
   checkedAt: number;

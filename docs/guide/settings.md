@@ -51,10 +51,11 @@ Keys are encrypted at rest and only ever sent to their own provider. When a prov
 several keys, the newest is used.
 
 Each key is checked when you add it and whenever you press **Validate**. For an Anthropic key the
-check sends one tiny test message (a single output token) for each distinct model your settings
-use, which is three with the default settings. For an OpenAI key it asks the provider for its list
-of models, once, and for an OpenAI-compatible endpoint it does the same once for each distinct
-endpoint your settings use. The status chip has three kinds of answer:
+check first asks Anthropic for its free list of the models on the key, then sends one tiny test
+message (a single output token) for each distinct model your settings use, which is three with the
+default settings. A key that the list refuses gets no test message. For an OpenAI key it asks the
+provider for its list of models, once, and for an OpenAI-compatible endpoint it does the same once
+for each distinct endpoint your settings use. The status chip has three kinds of answer:
 
 | Chip                                                                     | Meaning                                                                                                                                                                                                 |
 | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -64,6 +65,13 @@ endpoint your settings use. The status chip has three kinds of answer:
 
 Expand **Models (n/m confirmed)** on a row to see each model's result. A key not yet checked
 shows **Not checked**.
+
+Below it, a key that works shows **All models on this key (N)**: every model the provider lists to
+that key, whether or not your settings use it, with the ones they use marked **task model**. It is
+collapsed at first, and at most 1000 are shown (it then says how many of N). For an
+OpenAI-compatible key there is one such list for each endpoint your settings use, and an endpoint
+without a model list says so. The list is kept with the check, so it is there again after a reload;
+a key checked before this list existed asks you to press **Validate** again.
 
 ![Two provider keys: an Anthropic key marked Invalid and an OpenAI-compatible key marked Model errors](images/settings-ai-keys.png)
 
