@@ -1151,6 +1151,136 @@ describe('what is saved while it runs', () => {
     },
   );
 
+  // https://github.com/bgoleno/opportun/issues/1069: the posting was matched on the company and title the job
+  // read at its start. Another by its write: nothing of it is filled, one note says so, and nothing is said of
+  // the posting's pay.
+  describe('the company or title changed meanwhile', () => {
+    const NOT_FILLED = 'Posting details not filled';
+    // Named as the job read them, so the user can tell which posting it was (tl on #1069).
+    const notFilled = (changed: string) =>
+      `Matched "Staff Platform Engineer" at Initech Labs to ${URL_}, but the ${changed} changed while the posting was read, so nothing was filled from it. Use Find posting to look it up for the new ${changed}.`;
+    /** A floor above the posting's pay, and a message of the opportunity's that the pay would flag. */
+    async function belowTheFloor(app: FastifyInstance, c: TestClient, id: string) {
+      await app.db
+        .insert(roleTargets)
+        .values({
+          id: newId(),
+          userId: c.userId,
+          name: 'Staff+',
+          titleFamily: 'Engineer',
+          compMin: 210_000,
+          currency: 'USD',
+          active: true,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        .run();
+      await app.db
+        .insert(communications)
+        .values({
+          id: newId(),
+          userId: c.userId,
+          channel: 'gmail',
+          externalId: `ext-${newId()}`,
+          from: '"Recruiter" <recruiter@gmail.com>',
+          to: ['me@example.com'],
+          sentAt: 1,
+          opportunityId: id,
+          createdAt: 1,
+          updatedAt: 1,
+        })
+        .run();
+    }
+    const flagsOf = async (app: FastifyInstance, id: string) =>
+      (
+        await app.db
+          .select({ needsReview: communications.needsReview })
+          .from(communications)
+          .where(eq(communications.opportunityId, id))
+          .all()
+      ).map((m) => m.needsReview);
+    const CHANGES: [what: string, patch: Record<string, unknown>, fields: string[]][] = [
+      ['the title', { title: 'Principal Platform Engineer' }, ['title']],
+      ['the company', { companyName: 'Initrode Systems' }, ['company']],
+      [
+        'the company and title',
+        { companyName: 'Initrode Systems', title: 'Principal Platform Engineer' },
+        ['company', 'title'],
+      ],
+    ];
+
+    describe.each(POINTS)('at %s', (point) => {
+      it.each(CHANGES)('%s: nothing filled, and one note', async (what, patch, fields) => {
+        const { app, a } = await boot();
+        const id = await opportunity(app, a);
+        await belowTheFloor(app, a, id);
+        let row: unknown;
+        const outcome = await during(app, a, id, point, async () => {
+          await save(a, id, patch);
+          row = await oppRow(app, id);
+        });
+        expect(outcome).toEqual({ outcome: 'basis_changed', changed: fields });
+        expect(await oppRow(app, id)).toEqual(row);
+        expect(await notesOf(app, id)).toEqual([
+          { title: NOT_FILLED, bodyMd: notFilled(what.replace('the ', '')) },
+        ]);
+        expect(await flagsOf(app, id)).toEqual([false]);
+      });
+    });
+
+    // Compared before anything else (tl on #1069): not "Nothing was filled: the details were there by then".
+    it('the title, with all of it saved meanwhile: the note says the title', async () => {
+      const { app, a } = await boot();
+      const id = await opportunity(app, a);
+      await belowTheFloor(app, a, id);
+      const outcome = await during(app, a, id, 'enrich.extracted', () =>
+        save(a, id, {
+          title: 'Principal Platform Engineer',
+          descriptionMd: MINE,
+          postingUrl: 'https://example.com/mine',
+          location: 'Portland, OR',
+          remote: true,
+          compNote: '$1',
+        }),
+      );
+      expect(outcome).toEqual({ outcome: 'basis_changed', changed: ['title'] });
+      expect(await notesOf(app, id)).toEqual([{ title: NOT_FILLED, bodyMd: notFilled('title') }]);
+      expect(await flagsOf(app, id)).toEqual([false]);
+    });
+
+    it('control: the same save of another field, the pay below the floor: filled, and flagged', async () => {
+      const { app, a } = await boot();
+      const id = await opportunity(app, a);
+      await belowTheFloor(app, a, id);
+      await during(app, a, id, 'enrich.extracted', () => save(a, id, { priority: 1 }));
+      expect((await notesOf(app, id)).map((n) => n.title).sort()).toEqual([
+        FILLED,
+        'Stated pay is below your compensation floor',
+      ]);
+      expect(await flagsOf(app, id)).toEqual([true]);
+    });
+
+    // Only the statement's own condition can see it: the title is saved after the write read the row.
+    it.runIf(testDialect === 'postgres')(
+      'the title, once the write has read the row: the statement sees it',
+      async () => {
+        const { app, a } = await boot();
+        const id = await opportunity(app, a);
+        // The link and location are there, so the job's write takes no lock the save needs.
+        await save(a, id, { postingUrl: 'https://example.com/mine', location: 'Portland, OR' });
+        onSlowTransaction(() => undefined); // parked on purpose
+        let row: unknown;
+        const outcome = await during(app, a, id, 'opportunities.update.locked', async () => {
+          await save(a, id, { title: 'Principal Platform Engineer' });
+          row = await oppRow(app, id);
+        });
+        expect(outcome).toEqual({ outcome: 'basis_changed', changed: ['title'] });
+        expect(await oppRow(app, id)).toEqual(row);
+        expect((await notesOf(app, id)).map((n) => n.title)).toEqual([NOT_FILLED]);
+      },
+    );
+  });
+
   describe('its location would make it another opportunity of the user’s', () => {
     const taken = (app: FastifyInstance, c: TestClient) =>
       createOpportunity(app.db, ctxOf(c), {
