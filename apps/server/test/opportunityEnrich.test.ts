@@ -1082,6 +1082,28 @@ describe('what is saved while it runs', () => {
     expect((await noteOf(app, id)).bodyMd).toBe(said(` and filled the ${filled}.`));
   });
 
+  // https://github.com/bgoleno/opportun/issues/1103: saved after the fill read the row, before it writes. What
+  // is empty is judged on the row the write holds, and the note names only what was filled.
+  it.each([
+    [{ location: 'Portland, OR' }, 'description, link, remote, compensation'],
+    [{ remote: true }, 'description, link, location, compensation'],
+    [{ remote: false }, 'description, link, location, compensation'],
+    [{ compNote: '$1' }, 'description, link, location, remote'],
+  ])('%j, once the fill has read the row: kept, and the rest filled', async (mine, filled) => {
+    const { app, a } = await boot();
+    const id = await opportunity(app, a);
+    answer({ remote: 'remote' });
+    await during(app, a, id, 'enrich.read', () => save(a, id, mine));
+    expect(await viewOf(app, a, id)).toMatchObject({
+      ...GIVES,
+      remote: true,
+      postingUrl: URL_,
+      descriptionMd: TEXT,
+      ...mine,
+    });
+    expect((await noteOf(app, id)).bodyMd).toBe(said(` and filled the ${filled}.`));
+  });
+
   it('all of it: nothing is filled, and the note says so', async () => {
     const { app, a } = await boot();
     const id = await opportunity(app, a);
