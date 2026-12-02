@@ -270,7 +270,7 @@ export async function flag(
   } catch (err) {
     if (err instanceof PostingSuperseded) return SUPERSEDED;
     if (err instanceof SearchBasisChanged)
-      return await stopSearch(db, ctx, opportunityId, err.fields, asked.ifState);
+      return await stopSearch(db, ctx, opportunityId, err.fields, asked.ifState, asked.ifBasis);
     throw err;
   }
   await writeReconcileNote(db, ctx, opportunityId, detail, noteBody(flagged));
@@ -304,8 +304,29 @@ export async function stopSearch(
   fields: readonly BasisField[],
   /** The state the search started on: another by now, nothing of it is said (#871). */
   ifState: SearchState,
+  /** What the search went by, where it is known. */
+  searchedFor?: Partial<SearchBasis>,
 ): Promise<ReconcileOutcome> {
   await racePoint('posting.stopSearch');
+  // A captured page's link put where there was none, while a check that started on `searching` read the
+  // board: a re-capture's fill, whose own check was deduped onto this one (tl on #1087). `searching` is left
+  // as it is, for the check queued once this job is done (queueLeftCheck), which reads the new link. Only
+  // from none: once there is a link this cannot come again, so at most one more check follows. A link the
+  // user typed in ends it as one that did not finish, as any other change of theirs does (#892).
+  if (
+    ifState.postingState === 'searching' &&
+    searchedFor?.postingUrl === null &&
+    fields.length === 1 &&
+    fields[0] === 'posting link'
+  ) {
+    const was = await getOpportunity(db, ctx, opportunityId);
+    const captured = (await listCaptures(db, ctx, opportunityId)).some(
+      (page) => page.externalUrl === was.postingUrl,
+    );
+    if (captured && !stateMoved(ifState, was)) {
+      return { status: 'left_alone', detail: null, stopped: true };
+    }
+  }
   const now = await leaveSearchUnfinished(db, ctx, opportunityId, ifState);
   if (now === null) return SUPERSEDED;
   const what = fields.length === 0 ? 'opportunity' : listed(fields);
@@ -391,7 +412,7 @@ export async function confirm(
   const start = await getOpportunity(db, ctx, opp.id);
   if (stateMoved(ifState, start)) return SUPERSEDED;
   const stale = basisChanges(basisWithLinkFound(ifBasis, found, start), start);
-  if (stale.length > 0) return await stopSearch(db, ctx, opp.id, stale, ifState);
+  if (stale.length > 0) return await stopSearch(db, ctx, opp.id, stale, ifState, ifBasis);
   const posting = sanitizePosting(found);
   const atsText = posting.descriptionMd ?? '';
   const capture = await capturedPage(db, ctx, opp.id);
@@ -429,11 +450,13 @@ export async function confirm(
   for (let tries = 1; ; tries += 1) {
     if (tries > TEXT_TRIES) return await flagUnsettled(db, ctx, opp.id, ifState);
     const now = await getOpportunity(db, ctx, opp.id);
-    // The state and what the search went by first (#871, #892): they make all of it void.
-    // The state is the write's to judge, and the flag's: with it, all of the rest is void (#871).
+    // The state and what the search went by first (#871, #892): they make all of it void. The write's own
+    // condition holds the state too; this read is for what is said before it: a Confirm that landed while
+    // the model read the page is the user's, and no "description kept" of this check's (tl on #1087).
+    if (stateMoved(ifState, now)) return SUPERSEDED;
     const asked = { ifBasis: basisWithLinkFound(ifBasis, found, now), ifState };
     const changed = basisChanges(asked.ifBasis, now);
-    if (changed.length > 0) return await stopSearch(db, ctx, opp.id, changed, ifState);
+    if (changed.length > 0) return await stopSearch(db, ctx, opp.id, changed, ifState, ifBasis);
     const differs =
       now.descriptionMd !== replaces.descriptionMd ||
       now.descriptionFingerprint !== replaces.descriptionFingerprint;

@@ -53,6 +53,7 @@ import type { UserCtx } from '../repos/base';
 import {
   DescriptionChanged,
   getOpportunity,
+  PostingSuperseded,
   searchStateOf,
   updateOpportunity,
   type OpportunityView,
@@ -205,7 +206,8 @@ export async function rederivePosting(
   if (derived === null) return { kind: 'no_description_found' };
 
   // Only over the description this started from (#858): the search above can take seconds, and what
-  // the user saved meanwhile is theirs, forced or not. The posting's state is no part of this path.
+  // the user saved meanwhile is theirs, forced or not. Nor once another search or the user settled the
+  // posting (#871, tl on #1087): a check's `edited` of their words is not left over the page's text.
   let updated: OpportunityView;
   try {
     updated = await updateOpportunity(
@@ -213,9 +215,13 @@ export async function rederivePosting(
       ctx,
       opportunityId,
       { descriptionMd: derived, descriptionFingerprint: descriptionFingerprint(derived) },
-      { ifDescription: opp },
+      { ifDescription: opp, ifState: searchStateOf(opp) },
     );
   } catch (err) {
+    // The first to settle it stands, and nothing of this one is said.
+    if (err instanceof PostingSuperseded) {
+      return { kind: 'left_alone', opportunity: await getOpportunity(db, ctx, opportunityId) };
+    }
     if (!(err instanceof DescriptionChanged)) throw err;
     const opportunity = await getOpportunity(db, ctx, opportunityId);
     await writeReconcileNote(

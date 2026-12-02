@@ -189,6 +189,8 @@ async function attachOnce(
     );
   }
   const current = await getOpportunity(db, ctx, opportunityId);
+  // Only saves the work before the write (a Greenhouse request among it): the write's own condition holds
+  // the state, and is the guarantee (tl on #1087).
   if (opts.ifState !== undefined && stateMoved(opts.ifState, current))
     throw new PostingSuperseded();
   const ifBasis =

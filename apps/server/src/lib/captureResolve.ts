@@ -73,6 +73,8 @@ import {
   createOpportunity,
   DescriptionChanged,
   getOpportunity,
+  PostingSuperseded,
+  searchStateOf,
   setPostingState,
   transitionOpportunityIn,
   updateOpportunity,
@@ -1116,27 +1118,40 @@ export async function resolveCapture(
   // Another posting's page has nothing to look up for the opportunity's own, unless it gave it its
   // description: an alert of it would change nothing either (#1037).
   if (current.postingState !== 'confirmed' && !(knownOther && !describedIt)) {
-    await unlessBlocked('saved capture: the posting state gave up a lock wait', () =>
-      bounded((tx) =>
-        setPostingState(tx, ctx, opportunity.id, {
-          postingState: 'searching',
-          postingStateDetail: null,
-        }),
-      ),
-    );
-    // Queued whatever was skipped: without `searching` the check still runs, and nothing on the page
-    // says one does, so Find posting is not refused meanwhile.
-    await enqueue(
-      db,
-      POSTING_RECONCILE_KIND,
-      { opportunityId: opportunity.id },
-      {
-        dedupeKey: `${POSTING_RECONCILE_KIND}:${opportunity.id}`,
-        userId: ctx.userId,
-        // Continues the capture trace when queued from inside it (14.5), not otherwise.
-        continueTrace: continuesTrace(),
-      },
-    );
+    await racePoint('captureResolve.searching');
+    // Only over the state it read (tl on #1087): a Find posting's attach or the user's Confirm that landed
+    // since stands, and is neither turned back to `searching` nor checked again.
+    let superseded = false;
+    try {
+      await unlessBlocked('saved capture: the posting state gave up a lock wait', () =>
+        bounded((tx) =>
+          setPostingState(
+            tx,
+            ctx,
+            opportunity.id,
+            { postingState: 'searching', postingStateDetail: null },
+            { ifState: searchStateOf(current) },
+          ),
+        ),
+      );
+    } catch (err) {
+      if (!(err instanceof PostingSuperseded)) throw err;
+      superseded = true;
+    }
+    // Queued whatever was skipped for a lock: without `searching` the check still runs, and nothing on the
+    // page says one does, so Find posting is not refused meanwhile.
+    if (!superseded)
+      await enqueue(
+        db,
+        POSTING_RECONCILE_KIND,
+        { opportunityId: opportunity.id },
+        {
+          dedupeKey: `${POSTING_RECONCILE_KIND}:${opportunity.id}`,
+          userId: ctx.userId,
+          // Continues the capture trace when queued from inside it (14.5), not otherwise.
+          continueTrace: continuesTrace(),
+        },
+      );
   }
 
   return {

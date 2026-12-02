@@ -15,6 +15,7 @@ import { activities, companies, jobs, opportunities } from '../src/db/schema';
 import { POSTING_RECONCILE_KIND, reconcilePosting } from '../src/jobs/postingReconcile';
 import { runDueJobs } from '../src/jobs/runner';
 import { resolveCapture } from '../src/lib/captureResolve';
+import { enqueue } from '../src/lib/jobQueue';
 import { settleUnfinishedCheck } from '../src/lib/postingChecks';
 import { descriptionFingerprint } from '../src/lib/postingFingerprint';
 import { setRaceHook } from '../src/lib/racePoints';
@@ -399,7 +400,7 @@ describe('settled by someone else, and the title changed too: nothing is said of
   describe.each([
     ['one match', () => undefined],
     ['none', () => (onBoard = [posting({ title: 'Chef' })])],
-  ])('%s', (what, arrange) => {
+  ])('%s', (_what, arrange) => {
     it.each(['a check', 'Find posting', 'Re-derive'])('%s', async (who) => {
       const { app, a } = await boot();
       const id = await seed(app, a, NONE);
@@ -407,7 +408,8 @@ describe('settled by someone else, and the title changed too: nothing is said of
       holds = [both(app, a, id)];
       if (who === 'a check') expect(await check(app, a, id)).toBe('superseded');
       else if (who === 'Find posting') expect(await find(a, id)).toBe('posting_settled');
-      else expect(await rederive(a, id)).toBe(what === 'none' ? 'capture_only' : 'left_alone');
+      // From the page alone too (tl on #1087): another settled the posting first.
+      else expect(await rederive(a, id)).toBe('left_alone');
       expect(await stateOf(app, id)).toEqual(['needs_review', 'no_board']);
       expect((await entriesOf(app, id)).filter((t) => t.startsWith('Posting'))).toEqual([]);
     });
@@ -531,7 +533,19 @@ describe('a check and Re-derive', () => {
     },
   );
 
-  it('the check flags first: Re-derive from the board leaves it, from the page alone does not', async () => {
+  // tl on #1087: the page's text over the user's, under an `edited` the check wrote of theirs, is #890's.
+  it('the check flags their words first: Re-derive from the page alone leaves them', async () => {
+    const { app, a } = await boot();
+    const id = await seed(app, a, { descriptionMd: MINE });
+    onBoard = [];
+    holds = [async () => expect(await check(app, a, id)).toBe('needs_review')];
+    const forced = { force: true, replaceDescription: descriptionFingerprint(MINE) };
+    expect(await rederive(a, id, forced)).toBe('left_alone');
+    expect(await stateOf(app, id)).toEqual(['needs_review', 'edited']);
+    expect((await rowOf(app, id)).descriptionMd).toBe(MINE);
+  });
+
+  it('the check flags first: Re-derive from the board or from the page alone leaves it', async () => {
     for (const match of [true, false]) {
       const { app, a } = await boot();
       const id = await seed(app, a);
@@ -542,8 +556,9 @@ describe('a check and Re-derive', () => {
           expect(await check(app, a, id)).toBe('needs_review');
         },
       ];
-      expect(await rederive(a, id)).toBe(match ? 'left_alone' : 'capture_only');
+      expect(await rederive(a, id)).toBe('left_alone');
       expect(await stateOf(app, id)).toEqual(['needs_review', 'none_found']);
+      expect((await rowOf(app, id)).descriptionMd).toBe(CAPTURED);
       await expectTrue(app, id);
     }
   });
@@ -585,6 +600,20 @@ describe('the user’s own, during a check', () => {
       expect(await rowOf(app, id)).toEqual(after);
       expect(await stateOf(app, id)).toEqual(state);
     }
+  });
+
+  // tl on #1087: landed before the loop reads the row, it is no "description kept" of the check's.
+  it('a confirm while the model reads the page, their words saved first: nothing said', async () => {
+    const { app, a } = await boot();
+    const id = await seed(app, a, NONE);
+    vi.mocked(runStructured).mockImplementation(async () => {
+      await save(a, id, { descriptionMd: MINE });
+      expect((await at(a, 'POST', id, '/posting/confirm')).statusCode).toBe(200);
+      return { passages: [] };
+    });
+    expect(await check(app, a, id)).toBe('superseded');
+    expect(await stateOf(app, id)).toEqual(['confirmed', 'user_confirmed']);
+    expect(await entriesOf(app, id)).toEqual(['Posting confirmed by you']);
   });
 
   it('a confirm stands when the check fails', async () => {
@@ -914,6 +943,55 @@ describe('a re-capture as a check ends', () => {
     expect(landed).toBe(2);
     expect(await stateOf(app, id)).toEqual(['confirmed', null]);
     expect(await unfinished(app)).toEqual([]);
+  });
+
+  // tl on #1087: the capture's `searching` is written only over the state it read.
+  it.each([
+    ['Find posting attaches', 'attached', ['confirmed', null], ATTACHED],
+    [
+      'the user confirms',
+      'user_confirmed',
+      ['confirmed', 'user_confirmed'],
+      'Posting confirmed by you',
+    ],
+  ])(
+    '%s between a re-capture’s read and its write: it stands, and no check is queued',
+    async (_what, act, state, entry) => {
+      const { app, a } = await boot();
+      const id = await seed(app, a, NONE);
+      const pause = pauseAt('captureResolve.searching');
+      await Promise.all([
+        capture(app, a),
+        whileParked(pause, async () => {
+          if (act === 'attached') expect(await find(a, id)).toBe('attached');
+          else expect((await at(a, 'POST', id, '/posting/confirm')).statusCode).toBe(200);
+        }),
+      ]);
+      expect(await stateOf(app, id)).toEqual(state);
+      expect(await unfinished(app)).toEqual([]);
+      expect(await entriesOf(app, id)).toEqual([entry]);
+    },
+  );
+
+  // tl on #1087: the capture's check was deduped onto this one, so this one leaves it to be run.
+  it('a check started on searching, the link filled by a re-capture while it reads: the new link is checked next', async () => {
+    const { app, a } = await boot();
+    const id = await seed(app, a, { postingUrl: null });
+    await enqueue(
+      app.db,
+      POSTING_RECONCILE_KIND,
+      { opportunityId: id },
+      { dedupeKey: `${POSTING_RECONCILE_KIND}:${id}`, userId: a.userId },
+    );
+    holds = [() => capture(app, a)];
+    await run(app);
+    await run(app);
+    expect(boardReads).toBe(2);
+    expect(await stateOf(app, id)).toEqual(['confirmed', null]);
+    expect(await entriesOf(app, id)).toEqual([CONFIRMED]);
+    expect(await unfinished(app)).toEqual([]);
+    await run(app);
+    expect(boardReads).toBe(2);
   });
 
   it('a revived check that a re-capture overtook while it ran: it is checked again', async () => {
