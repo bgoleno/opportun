@@ -98,7 +98,9 @@ function securityUpdateProblems(text: string): string[] {
     return problems;
   }
   const update = at((c) => c === 'apt-get update');
-  const pgdgSource = at((c) => c.includes('apt.postgresql.org'));
+  // The command that writes the PGDG source file, found by that file's path: a test of the
+  // Dockerfile's text, not of an address (dockerfilePgdg.test.ts holds the address itself).
+  const pgdgSource = at((c) => c.includes('/etc/apt/sources.list.d/pgdg.list'));
   const listsRemoved = at((c) => c.startsWith('rm -rf /var/lib/apt/lists'));
   if (update === -1 || update > upgrade) problems.push('the upgrade comes before apt-get update');
   if (pgdgSource !== -1 && pgdgSource < upgrade)
