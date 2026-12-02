@@ -30,6 +30,7 @@ import { createOpportunity } from '../repos/opportunities';
 import { insertResume } from '../repos/resumes';
 import { CsvError, parseCsv, unguardFormula, type CsvRecord } from './csv';
 import { HttpError } from './errors';
+import { mergedInto } from './mergedInto';
 import { racePoint } from './racePoints';
 import { cleanText } from './safeText';
 import { resumeStoreFor } from './resumeStores';
@@ -295,18 +296,32 @@ export function packFromZip(data: Uint8Array): ImportPack {
 class RowError extends Error {}
 
 /**
- * A row whose opportunity was deleted while the import ran (#934): said of that row, and the rest goes
- * on. What the row had written by then went with the opportunity.
+ * A row whose opportunity was deleted, or merged into another, while the import ran (#934, #1029):
+ * said of that row, and the rest goes on. What the row had written by then went with the
+ * opportunity. importOpportunity says it, naming the kept one when a merge's note says which.
  */
-const deletedMeanwhile = (): RowError =>
-  new RowError('the opportunity was deleted while the import ran');
+class GoneMeanwhile extends RowError {
+  constructor(readonly opportunityId: string) {
+    super('the opportunity was deleted or merged into another while the import ran');
+  }
+}
 
-/** Adds to the row's opportunity; not found is that it has been deleted (holdOpportunity, #925). */
-async function addTo<T>(add: Promise<T>): Promise<T> {
+/** The row's sentence for an opportunity gone meanwhile: merged into a named one, or either. */
+async function goneSentence(db: Db, ctx: UserCtx, gone: GoneMeanwhile): Promise<RowError> {
+  const kept = await mergedInto(db, ctx, gone.opportunityId);
+  return kept === null
+    ? gone
+    : new RowError(
+        `the opportunity was merged into ${kept.companyName}, ${kept.title} while the import ran`,
+      );
+}
+
+/** Adds to the row's opportunity; not found is that it is gone (holdOpportunity, #925). */
+async function addTo<T>(oppId: string, add: Promise<T>): Promise<T> {
   try {
     return await add;
   } catch (err) {
-    if (err instanceof HttpError && err.code === 'not_found') throw deletedMeanwhile();
+    if (err instanceof HttpError && err.code === 'not_found') throw new GoneMeanwhile(oppId);
     throw err;
   }
 }
@@ -431,7 +446,7 @@ async function setStage(
     .where(and(eq(opportunities.userId, ctx.userId), eq(opportunities.id, oppId)))
     .returning({ id: opportunities.id });
   // The history names it, as transitionOpportunityIn's does (#925).
-  if (moved.length === 0) throw deletedMeanwhile();
+  if (moved.length === 0) throw new GoneMeanwhile(oppId);
   await tx
     .insert(stageHistory)
     .values({
@@ -487,6 +502,14 @@ interface RowDeps {
 }
 
 async function importOpportunity(row: OpportunityRow, deps: RowDeps): Promise<Outcome> {
+  try {
+    return await importOpportunityRow(row, deps);
+  } catch (err) {
+    throw err instanceof GoneMeanwhile ? await goneSentence(deps.db, deps.ctx, err) : err;
+  }
+}
+
+async function importOpportunityRow(row: OpportunityRow, deps: RowDeps): Promise<Outcome> {
   const { db, ctx, warn } = deps;
   const key = dedupeKey(row.company, row.title, row.location);
   let existing = await db
@@ -512,7 +535,7 @@ async function importOpportunity(row: OpportunityRow, deps: RowDeps): Promise<Ou
         .set({ sourceRef: row.source })
         .where(and(eq(opportunities.userId, ctx.userId), eq(opportunities.id, view.id)))
         .returning({ id: opportunities.id });
-      if (kept.length === 0) throw deletedMeanwhile();
+      if (kept.length === 0) throw new GoneMeanwhile(view.id);
       if (row.stage !== 'discovered') {
         await setStage(
           tx,
@@ -545,6 +568,7 @@ async function importOpportunity(row: OpportunityRow, deps: RowDeps): Promise<Ou
       !(await hasActivity(db, ctx, oppId, (a) => a.kind === 'note' && a.bodyMd === body))
     ) {
       await addTo(
+        oppId,
         createActivity(db, ctx, oppId, {
           kind: 'note',
           title: 'Imported notes',
@@ -563,6 +587,7 @@ async function importOpportunity(row: OpportunityRow, deps: RowDeps): Promise<Ou
       !(await hasActivity(db, ctx, oppId, (a) => a.kind === 'application' && a.occurredAt === at))
     ) {
       await addTo(
+        oppId,
         createActivity(db, ctx, oppId, {
           kind: 'application',
           title: 'Applied',
@@ -589,6 +614,7 @@ async function importOpportunity(row: OpportunityRow, deps: RowDeps): Promise<Ou
       const meta = await store.registerExisting(ctx, row.resumeDocRef);
       if (!(await trackedResume(db, ctx, meta.docRef))) {
         await addTo(
+          oppId,
           insertResume(db, ctx, {
             kind: 'tailored',
             title: meta.title,

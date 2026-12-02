@@ -47,6 +47,7 @@ import { boardFromUrl } from './atsBoard';
 import { postingIdentity, siteLabel, siteOfUrl } from './captureSites';
 import { sourceLabel } from './sourceLabels';
 import { capturedInto } from './openOpportunity';
+import { mergedInto } from './mergedInto';
 import {
   identitiesContradict,
   identityBeside,
@@ -1011,6 +1012,33 @@ async function settleLead(
 }
 
 /**
+ * What a step after the capture's first transaction threw, said as what it was
+ * (https://github.com/bgoleno/opportun/issues/1029): a 404 whose opportunity is read and gone is
+ * 404 opportunity_deleted, naming the one it was merged into when a merge's note says so and that
+ * one is still there (lib/mergedInto.ts). Deleted and merged look the same from here otherwise, so
+ * the client says "deleted or merged into another". Any other error, and a 404 whose opportunity
+ * is still there, is returned as it was.
+ */
+export async function goneOrAsIs(db: Db, ctx: UserCtx, id: string, err: unknown): Promise<unknown> {
+  if (!(err instanceof HttpError && err.statusCode === 404 && err.code === 'not_found')) return err;
+  const still = await db
+    .select({ id: opportunities.id })
+    .from(opportunities)
+    .where(and(eq(opportunities.userId, ctx.userId), eq(opportunities.id, id)))
+    .get();
+  if (still !== undefined) return err;
+  const kept = await mergedInto(db, ctx, id);
+  return new HttpError(
+    404,
+    'opportunity_deleted',
+    undefined,
+    kept === null
+      ? undefined
+      : { mergedIntoId: kept.id, mergedIntoCompany: kept.companyName, mergedIntoTitle: kept.title },
+  );
+}
+
+/**
  * Resolves one job capture to an opportunity at `interested`.
  *
  * The look and the row it leads to are one transaction under the lock a run's ingest takes, or a
@@ -1035,120 +1063,127 @@ export async function resolveCapture(
     settled;
   const { knownOther, anotherPosting } = settled;
 
-  await racePoint('captureResolve.settled');
-  // Bounded as the locks above: nothing is on the timeline yet, so a wait that runs out is
-  // capture_busy (withCaptureSlot), and the capture made again is recorded once (#914). It finds
-  // what settleLead made.
-  await withTransaction(db, async (tx) => {
-    await boundLockWaits(tx, CAPTURE_SLOT.lockTimeoutMs);
-    await recordCapture(tx, ctx, opportunity.id, { ...input, posting });
-  });
-  // The capture is saved from here on: settleLead's transaction and the entry are committed. So no
-  // wait below makes the answer an error: "try again" would be untrue, and a retry would record it
-  // twice (tl on https://github.com/bgoleno/opportun/pull/318, and on
-  // https://github.com/bgoleno/opportun/issues/914). A step that cannot have its locks in time is
-  // skipped. The one exception is the check's own job, queued at the end: swallowing that would leave
-  // `searching` with no check behind it, so it may throw, as it always could.
-  // One budget for them all: each step waits for what is left as it starts, and 1 ms when nothing is,
-  // so a step nobody blocks still goes through. A step with several waits can overrun it, the fill by
-  // its attempt's, user's and row's if three holders block it one after another: some 15 s, three
-  // times over if it starts over for applications being started (#913), and 1 ms for each step after.
-  await racePoint('captureResolve.recorded');
-  const deadline = Date.now() + CAPTURE_SLOT.lockTimeoutMs;
-  const waitMs = (): number => Math.max(1, deadline - Date.now());
-  /** The step's outcome, or null when it gave up a wait. Any other error throws. */
-  async function unlessBlocked<T>(
-    gaveUp: GaveUp,
-    fn: () => Promise<T>,
-  ): Promise<{ value: T } | null> {
-    try {
-      return { value: await fn() };
-    } catch (err) {
-      // A save that started over for applications being started and gave up is one too (#913).
-      const gaveUpStarting = err instanceof HttpError && err.code === 'conflict';
-      if (!isLockWaitEnded(err) && !gaveUpStarting) throw err;
-      input.log?.warn({ 'opportun.opportunity.id': opportunity.id }, gaveUp);
-      return null;
-    }
-  }
-  const bounded = <T>(fn: (tx: Exec) => Promise<T>): Promise<T> =>
-    withTransaction(db, async (tx) => {
-      await boundLockWaits(tx, waitMs());
-      return await fn(tx);
+  // From here on the opportunity can be gone: deleted, or merged into another, while the steps below
+  // run. Their 404 then says so (https://github.com/bgoleno/opportun/issues/1029); any other 404 is
+  // as it was.
+  try {
+    await racePoint('captureResolve.settled');
+    // Bounded as the locks above: nothing is on the timeline yet, so a wait that runs out is
+    // capture_busy (withCaptureSlot), and the capture made again is recorded once (#914). It finds
+    // what settleLead made.
+    await withTransaction(db, async (tx) => {
+      await boundLockWaits(tx, CAPTURE_SLOT.lockTimeoutMs);
+      await recordCapture(tx, ctx, opportunity.id, { ...input, posting });
     });
+    // The capture is saved from here on: settleLead's transaction and the entry are committed. So no
+    // wait below makes the answer an error: "try again" would be untrue, and a retry would record it
+    // twice (tl on https://github.com/bgoleno/opportun/pull/318, and on
+    // https://github.com/bgoleno/opportun/issues/914). A step that cannot have its locks in time is
+    // skipped. The one exception is the check's own job, queued at the end: swallowing that would leave
+    // `searching` with no check behind it, so it may throw, as it always could.
+    // One budget for them all: each step waits for what is left as it starts, and 1 ms when nothing is,
+    // so a step nobody blocks still goes through. A step with several waits can overrun it, the fill by
+    // its attempt's, user's and row's if three holders block it one after another: some 15 s, three
+    // times over if it starts over for applications being started (#913), and 1 ms for each step after.
+    await racePoint('captureResolve.recorded');
+    const deadline = Date.now() + CAPTURE_SLOT.lockTimeoutMs;
+    const waitMs = (): number => Math.max(1, deadline - Date.now());
+    /** The step's outcome, or null when it gave up a wait. Any other error throws. */
+    async function unlessBlocked<T>(
+      gaveUp: GaveUp,
+      fn: () => Promise<T>,
+    ): Promise<{ value: T } | null> {
+      try {
+        return { value: await fn() };
+      } catch (err) {
+        // A save that started over for applications being started and gave up is one too (#913).
+        const gaveUpStarting = err instanceof HttpError && err.code === 'conflict';
+        if (!isLockWaitEnded(err) && !gaveUpStarting) throw err;
+        input.log?.warn({ 'opportun.opportunity.id': opportunity.id }, gaveUp);
+        return null;
+      }
+    }
+    const bounded = <T>(fn: (tx: Exec) => Promise<T>): Promise<T> =>
+      withTransaction(db, async (tx) => {
+        await boundLockWaits(tx, waitMs());
+        return await fn(tx);
+      });
 
-  if (createdOpportunity && keptApartFrom !== null) {
-    await unlessBlocked('saved capture: the kept-apart note gave up a lock wait', () =>
-      bounded((tx) => recordKeptApart(tx, ctx, opportunity.id, keptApartFrom, input.siteId)),
-    );
-  }
-
-  let filled = true;
-  let describedIt = false;
-  if (!createdOpportunity) {
-    // updateOpportunity keeps its own lock order (the attempt, the user, rows): a savepoint in this
-    // transaction, which holds nothing before it.
-    const fill = await unlessBlocked('saved capture: the fill gave up a lock wait', () =>
-      bounded((tx) => fillOpportunity(tx, ctx, opportunity, posting, identity, knownOther)),
-    );
-    filled = fill !== null;
-    describedIt = fill?.value ?? false;
-  }
-
-  // Before the stage move, whose lock a run or an alert may hold.
-  await racePoint('captureResolve.saved');
-  // A created one has moved already, with its creation.
-  const stage = createdOpportunity
-    ? { value: opportunity }
-    : await unlessBlocked('saved capture: the stage move gave up a lock wait', () =>
-        advance(db, ctx, opportunity.id, waitMs()),
+    if (createdOpportunity && keptApartFrom !== null) {
+      await unlessBlocked('saved capture: the kept-apart note gave up a lock wait', () =>
+        bounded((tx) => recordKeptApart(tx, ctx, opportunity.id, keptApartFrom, input.siteId)),
       );
-  const moved = stage?.value ?? null;
-  // Its own step: the move is committed, whatever becomes of what follows it. A company's lookup
-  // lost here is queued again by the opportunity's next move.
-  if (moved !== null) {
-    await unlessBlocked('saved capture: what follows a stage move gave up a lock wait', () =>
-      afterStageChange(db, ctx, moved),
-    );
-  }
+    }
 
-  const current = await getOpportunity(db, ctx, opportunity.id);
-  // Another posting's page has nothing to look up for the opportunity's own, unless it gave it its
-  // description: an alert of it would change nothing either (#1037).
-  if (current.postingState !== 'confirmed' && !(knownOther && !describedIt)) {
-    await unlessBlocked('saved capture: the posting state gave up a lock wait', () =>
-      bounded((tx) =>
-        setPostingState(tx, ctx, opportunity.id, {
-          postingState: 'searching',
-          postingStateDetail: null,
-        }),
-      ),
-    );
-    // Queued whatever was skipped: without `searching` the check still runs, and nothing on the page
-    // says one does, so Find posting is not refused meanwhile.
-    await enqueue(
-      db,
-      POSTING_RECONCILE_KIND,
-      { opportunityId: opportunity.id },
-      {
-        dedupeKey: `${POSTING_RECONCILE_KIND}:${opportunity.id}`,
-        userId: ctx.userId,
-        // Continues the capture trace when queued from inside it (14.5), not otherwise.
-        continueTrace: continuesTrace(),
-      },
-    );
-  }
+    let filled = true;
+    let describedIt = false;
+    if (!createdOpportunity) {
+      // updateOpportunity keeps its own lock order (the attempt, the user, rows): a savepoint in this
+      // transaction, which holds nothing before it.
+      const fill = await unlessBlocked('saved capture: the fill gave up a lock wait', () =>
+        bounded((tx) => fillOpportunity(tx, ctx, opportunity, posting, identity, knownOther)),
+      );
+      filled = fill !== null;
+      describedIt = fill?.value ?? false;
+    }
 
-  return {
-    opportunityId: opportunity.id,
-    resultId,
-    createdOpportunity,
-    stageMovedTo: moved === null ? null : 'interested',
-    currentStage: current.stage,
-    ...describe(current, posting, describedIt, filled),
-    linkedLeadIds,
-    linked,
-    filled,
-    ...(anotherPosting ? { anotherPosting: true as const } : {}),
-  };
+    // Before the stage move, whose lock a run or an alert may hold.
+    await racePoint('captureResolve.saved');
+    // A created one has moved already, with its creation.
+    const stage = createdOpportunity
+      ? { value: opportunity }
+      : await unlessBlocked('saved capture: the stage move gave up a lock wait', () =>
+          advance(db, ctx, opportunity.id, waitMs()),
+        );
+    const moved = stage?.value ?? null;
+    // Its own step: the move is committed, whatever becomes of what follows it. A company's lookup
+    // lost here is queued again by the opportunity's next move.
+    if (moved !== null) {
+      await unlessBlocked('saved capture: what follows a stage move gave up a lock wait', () =>
+        afterStageChange(db, ctx, moved),
+      );
+    }
+
+    const current = await getOpportunity(db, ctx, opportunity.id);
+    // Another posting's page has nothing to look up for the opportunity's own, unless it gave it its
+    // description: an alert of it would change nothing either (#1037).
+    if (current.postingState !== 'confirmed' && !(knownOther && !describedIt)) {
+      await unlessBlocked('saved capture: the posting state gave up a lock wait', () =>
+        bounded((tx) =>
+          setPostingState(tx, ctx, opportunity.id, {
+            postingState: 'searching',
+            postingStateDetail: null,
+          }),
+        ),
+      );
+      // Queued whatever was skipped: without `searching` the check still runs, and nothing on the page
+      // says one does, so Find posting is not refused meanwhile.
+      await enqueue(
+        db,
+        POSTING_RECONCILE_KIND,
+        { opportunityId: opportunity.id },
+        {
+          dedupeKey: `${POSTING_RECONCILE_KIND}:${opportunity.id}`,
+          userId: ctx.userId,
+          // Continues the capture trace when queued from inside it (14.5), not otherwise.
+          continueTrace: continuesTrace(),
+        },
+      );
+    }
+
+    return {
+      opportunityId: opportunity.id,
+      resultId,
+      createdOpportunity,
+      stageMovedTo: moved === null ? null : 'interested',
+      currentStage: current.stage,
+      ...describe(current, posting, describedIt, filled),
+      linkedLeadIds,
+      linked,
+      filled,
+      ...(anotherPosting ? { anotherPosting: true as const } : {}),
+    };
+  } catch (err) {
+    throw await goneOrAsIs(db, ctx, opportunity.id, err);
+  }
 }

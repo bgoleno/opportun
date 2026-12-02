@@ -17,7 +17,9 @@ import { someoneBlocked } from './race';
 
 const HEADER =
   'company,title,stage,posting_url,location,source,applied_at,dismissed_reason,notes_file,resume_doc_ref';
-const GONE = 'the opportunity was deleted while the import ran';
+// Deleted and merged look alike to the import unless a merge's note names the kept one (#1029, qa on
+// https://github.com/bgoleno/opportun/pull/1032).
+const GONE = 'the opportunity was deleted or merged into another while the import ran';
 const DOC = 'doc-1';
 
 let onRegister: () => Promise<void> = async () => undefined;
@@ -249,5 +251,69 @@ it('the job is done at its first try, with the row in its report', async () => {
     status: 'done',
     progress: { processed: 2, total: 2 },
     report: { created: 1, errors: [{ line: 2, message: GONE }] },
+  });
+});
+
+describe('merged into another meanwhile (#1029)', () => {
+  const into = async (a: TestClient, title: string): Promise<string> => {
+    const res = await a.request({
+      method: 'POST',
+      url: '/api/v1/opportunities',
+      payload: { companyName: 'Umbrella', title, sourceKind: 'manual' },
+    });
+    expect(res.statusCode, res.body).toBe(201);
+    return (res.json() as { id: string }).id;
+  };
+  const merge = async (a: TestClient, keepId: string, otherId: string) => {
+    const res = await a.request({
+      method: 'POST',
+      url: `/api/v1/opportunities/${keepId}/merge`,
+      payload: { otherId },
+    });
+    expect(res.statusCode, res.body).toBe(200);
+  };
+
+  it.each(['import.row.matched', 'import.row.moved'])(
+    'merged at %s: the row names the one it went into, and the rest is imported',
+    async (point) => {
+      const { app, a } = await boot();
+      const id = await tracked(a);
+      const keepId = await into(a, 'Kept Here');
+      at(point, () => merge(a, keepId, id));
+      const report = await run(app, a, pack('applied', { notes: 'n.md' }));
+      expect(report.errors).toEqual([
+        {
+          line: 2,
+          message: 'the opportunity was merged into Umbrella, Kept Here while the import ran',
+        },
+      ]);
+      expect(report).toMatchObject({ created: 1, updated: 0, skipped: 0 });
+      expect(await idOf(app, 'Kept')).toBeDefined();
+    },
+  );
+
+  it('one it had just made, merged: named too', async () => {
+    const { app, a } = await boot();
+    const keepId = await into(a, 'Kept Here');
+    at('import.row.created', async () => merge(a, keepId, (await idOf(app, 'Gone'))!));
+    const report = await run(app, a, pack('applied'));
+    expect(report.errors).toEqual([
+      {
+        line: 2,
+        message: 'the opportunity was merged into Umbrella, Kept Here while the import ran',
+      },
+    ]);
+  });
+
+  it('merged, and the kept one deleted since: deleted or merged, nothing named', async () => {
+    const { app, a } = await boot();
+    const id = await tracked(a);
+    const keepId = await into(a, 'Kept Here');
+    at('import.row.matched', async () => {
+      await merge(a, keepId, id);
+      await remove(a, keepId);
+    });
+    const report = await run(app, a, pack('applied'));
+    expect(report.errors).toEqual([{ line: 2, message: GONE }]);
   });
 });
