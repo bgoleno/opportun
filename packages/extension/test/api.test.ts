@@ -344,3 +344,66 @@ describe('testConnection', () => {
     ).toEqual({ kind: 'server_error', status: 201 });
   });
 });
+
+// A capture whose opportunity was deleted, or merged into another, while it was saved
+// (https://github.com/bgoleno/opportun/issues/1029). Each pairing of server and extension: this
+// build reads the new server's 404 opportunity_deleted as such, and an older server's 404 as
+// before. (An older extension reads the new code as any other 4xx: see render.test.ts.)
+describe('a 404 for an opportunity gone meanwhile (#1029)', () => {
+  it('new server: opportunity_deleted, deleted or merged with nothing more known', async () => {
+    expect(
+      await postCapture(
+        respond(404, { error: { code: 'opportunity_deleted' } }),
+        SETTINGS,
+        PAYLOAD,
+      ),
+    ).toEqual({ kind: 'opportunity_gone' });
+  });
+
+  it('new server: merged into one it names', async () => {
+    const body = {
+      error: {
+        code: 'opportunity_deleted',
+        mergedIntoId: 'k1',
+        mergedIntoCompany: 'Globex',
+        mergedIntoTitle: 'Platform Engineer',
+      },
+    };
+    expect(await postCapture(respond(404, body), SETTINGS, PAYLOAD)).toEqual({
+      kind: 'opportunity_gone',
+      mergedInto: { company: 'Globex', title: 'Platform Engineer' },
+    });
+  });
+
+  it('new server: a kept one named in any other shape is not named', async () => {
+    for (const extra of [
+      { mergedIntoCompany: 'Globex' },
+      { mergedIntoCompany: 7, mergedIntoTitle: 'Platform Engineer' },
+      { mergedIntoCompany: '', mergedIntoTitle: '' },
+    ]) {
+      expect(
+        await postCapture(
+          respond(404, { error: { code: 'opportunity_deleted', ...extra } }),
+          SETTINGS,
+          PAYLOAD,
+        ),
+      ).toEqual({ kind: 'opportunity_gone' });
+    }
+  });
+
+  it('older server: its 404 not_found is as before', async () => {
+    expect(
+      await postCapture(respond(404, { error: { code: 'not_found' } }), SETTINGS, PAYLOAD),
+    ).toEqual({ kind: 'invalid', status: 404, code: 'not_found' });
+  });
+
+  it('the code on any status but 404 is as before', async () => {
+    expect(
+      await postCapture(
+        respond(409, { error: { code: 'opportunity_deleted' } }),
+        SETTINGS,
+        PAYLOAD,
+      ),
+    ).toEqual({ kind: 'invalid', status: 409, code: 'opportunity_deleted' });
+  });
+});

@@ -210,6 +210,16 @@ export function renderOutcome(outcome: Outcome, site: CaptureSiteId = 'linkedin'
       };
     case 'too_large':
       return { tone: 'error', text: 'This page is too large to capture.' };
+    case 'opportunity_gone':
+      // Not the server address (#1029): the opportunity went while the capture was saved. A merge
+      // and a delete look alike unless the server names the one it was merged into.
+      return {
+        tone: 'error',
+        text:
+          outcome.mergedInto === undefined
+            ? 'The opportunity was deleted or merged into another while this capture was saved. Capture the page again to save it.'
+            : `The opportunity was merged into ${bounded(outcome.mergedInto.company)}, ${bounded(outcome.mergedInto.title)} while this capture was saved. Capture the page again to save it there.`,
+      };
     case 'invalid':
       return {
         tone: 'error',

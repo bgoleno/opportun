@@ -60,6 +60,11 @@ export type Outcome =
   /** Another capture of the user's was being saved, and this one could not wait (#309). */
   | { kind: 'busy'; retryAfterSec: number | null }
   | { kind: 'too_large' }
+  /**
+   * The opportunity the capture went to was deleted, or merged into another, while it was saved
+   * (#1029). `mergedInto` is the kept one, when the server could tell; an older server never says.
+   */
+  | { kind: 'opportunity_gone'; mergedInto?: { company: string; title: string } }
   | { kind: 'invalid'; status: number; code: string }
   | { kind: 'server_error'; status: number }
   | { kind: 'network' }
@@ -101,6 +106,18 @@ async function readJson(res: FetchResponse): Promise<unknown> {
 
 function errorOf(body: unknown): Record<string, unknown> {
   return isRecord(body) && isRecord(body.error) ? body.error : {};
+}
+
+/**
+ * A 404 opportunity_deleted (#1029): the one it was merged into, named only when the server sent
+ * both its company and its title as non-empty text.
+ */
+function gone(error: Record<string, unknown>): Outcome {
+  const company = error.mergedIntoCompany;
+  const title = error.mergedIntoTitle;
+  return typeof company === 'string' && company !== '' && typeof title === 'string' && title !== ''
+    ? { kind: 'opportunity_gone', mergedInto: { company, title } }
+    : { kind: 'opportunity_gone' };
 }
 
 /**
@@ -191,6 +208,7 @@ async function classify(res: FetchResponse): Promise<Outcome> {
   if (status === 422 && code === 'unrecognized_page') {
     return { kind: 'refused', reason: typeof error.reason === 'string' ? error.reason : 'unknown' };
   }
+  if (status === 404 && code === 'opportunity_deleted') return gone(error);
   if (status >= 400 && status < 500) return { kind: 'invalid', status, code };
   // Not a fault: the server could not take this capture at that moment, and says so (#309).
   if (status === 503 && code === 'capture_busy') {
