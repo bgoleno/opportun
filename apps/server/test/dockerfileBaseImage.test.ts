@@ -103,10 +103,12 @@ function securityUpdateProblems(text: string): string[] {
   const pgdgSource = at((c) => c.includes('/etc/apt/sources.list.d/pgdg.list'));
   const listsRemoved = at((c) => c.startsWith('rm -rf /var/lib/apt/lists'));
   if (update === -1 || update > upgrade) problems.push('the upgrade comes before apt-get update');
-  if (pgdgSource !== -1 && pgdgSource < upgrade)
-    problems.push('the upgrade comes after PGDG is added');
-  if (listsRemoved !== -1 && listsRemoved < upgrade)
-    problems.push('the upgrade comes after the lists are removed');
+  // A landmark that is not found is a problem too: otherwise renaming pgdg.list, or dropping the
+  // cleanup, would quietly turn its check off.
+  if (pgdgSource === -1) problems.push('no command writes /etc/apt/sources.list.d/pgdg.list');
+  else if (pgdgSource < upgrade) problems.push('the upgrade comes after PGDG is added');
+  if (listsRemoved === -1) problems.push('the apt lists are not removed');
+  else if (listsRemoved < upgrade) problems.push('the upgrade comes after the lists are removed');
   return problems;
 }
 
@@ -123,6 +125,17 @@ describe('the runtime image takes its release’s security updates (#1081)', () 
       (t: string) => t.replace(UPGRADE, 'apt-get upgrade -y'),
     ],
     ['a dist-upgrade', (t: string) => t.replace(UPGRADE, 'apt-get dist-upgrade -y')],
+    // Where a landmark the order is checked against is gone, the check says so rather than
+    // passing without it (tl on https://github.com/bgoleno/opportun/pull/1084).
+    [
+      'the PGDG source file renamed',
+      (t: string) =>
+        t.replace('/etc/apt/sources.list.d/pgdg.list', '/etc/apt/sources.list.d/pg.list'),
+    ],
+    [
+      'the apt lists no longer removed',
+      (t: string) => t.replace(' \\\n && rm -rf /var/lib/apt/lists/*', ''),
+    ],
     [
       'the upgrade in a RUN of its own',
       (t: string) =>
