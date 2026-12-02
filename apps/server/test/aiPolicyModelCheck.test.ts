@@ -180,6 +180,18 @@ describe('accepted', () => {
     expect(await override(a)).toMatchObject({ model: current.model, maxOutputTokens: 77 });
   });
 
+  // The current policy is the saved override, not only the default (tl on #1094).
+  it('the saved override saved again, though its key no longer lists it', async () => {
+    const { app, a } = await boot();
+    provider(() => list(['gpt-a']));
+    await saveKey(a, 'openai');
+    expect((await put(a, { provider: 'openai', model: 'gpt-a' })).statusCode).toBe(200);
+    await keyLists(app, a, 'openai', ['gpt-b']); // gpt-a is gone from the key
+    const again = await put(a, { provider: 'openai', model: 'gpt-a', maxOutputTokens: 900 });
+    expect(again.statusCode, again.body).toBe(200);
+    expect(await override(a)).toMatchObject({ model: 'gpt-a', maxOutputTokens: 900 });
+  });
+
   it('a model the key in use lists, and no provider request is sent', async () => {
     const { a } = await boot();
     const p = provider(() => list(['gpt-a', 'gpt-b']));
@@ -259,6 +271,36 @@ describe('accepted', () => {
       await keyLists(app, a, 'openai_compatible', ['qwen-9'], other);
       expectRefused(
         await put(a, { provider: 'openai_compatible', model: 'llama-4', baseUrl: other }),
+        'not available on your OpenAI-compatible key: validate the key, or pick a model from the list',
+      );
+    });
+
+    it('the saved one again, its address written with a trailing slash, though no longer listed', async () => {
+      const { app, a } = await boot();
+      setProviderResolveOverride(app.db, resolvePublic);
+      await compatibleKey(a, () => list(['llama-4', 'qwen-9']));
+      const saved = await put(a, {
+        provider: 'openai_compatible',
+        model: 'qwen-9',
+        baseUrl: ENDPOINT,
+      });
+      expect(saved.statusCode, saved.body).toBe(200);
+      await keyLists(app, a, 'openai_compatible', ['llama-4'], ENDPOINT);
+      const again = await put(a, {
+        provider: 'openai_compatible',
+        model: 'qwen-9',
+        baseUrl: `${ENDPOINT}/`,
+        maxOutputTokens: 900,
+      });
+      expect(again.statusCode, again.body).toBe(200);
+    });
+
+    it('an endpoint whose list failed: refused', async () => {
+      const { app, a } = await boot();
+      setProviderResolveOverride(app.db, resolvePublic);
+      await compatibleKey(a, () => json(500, { error: 'down' }));
+      expectRefused(
+        await put(a, { provider: 'openai_compatible', model: 'mistral-x', baseUrl: ENDPOINT }),
         'not available on your OpenAI-compatible key: validate the key, or pick a model from the list',
       );
     });

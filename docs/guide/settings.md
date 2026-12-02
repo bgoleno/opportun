@@ -102,11 +102,12 @@ marked **default**. A model the task already uses that the key does not list (on
 the key lost access to) stays in the menu, marked **not available on the key in use**, and saving
 the form unchanged keeps it. Changing the provider shows that provider's models and clears a model
 of the one before. With no key for the provider, or a key that failed its check, the menu is empty
-and says why, with a link to Provider keys; when the key changed after its models were listed, the
-form offers **Validate**. For an OpenAI-compatible endpoint that gives no model list, or that the
-key was not checked at yet, you type the model name, and the form says it could not be checked.
-The server refuses a model the key in use cannot reach, so a saved policy always names one it can,
-apart from the unchanged current model and the typed OpenAI-compatible one.
+and says why, with a link to Provider keys; when the key's models were never listed, or the key
+changed since they were, the form offers **Validate**. For an OpenAI-compatible endpoint that
+gives no model list, or that the key was not checked at yet, you type the model name, and the form
+says it could not be checked. The server refuses a model the key in use cannot reach, so a saved
+policy always names one it can, apart from the unchanged current model and the typed
+OpenAI-compatible one.
 
 ![The comms.classify row expanded for editing with provider, model, max output tokens, temperature and price fields](images/settings-ai-model-policy.png)
 

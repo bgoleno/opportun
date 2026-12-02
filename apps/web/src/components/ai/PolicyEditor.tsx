@@ -201,7 +201,13 @@ function PolicyForm({ task, onDone }: { task: TaskPolicy; onDone: () => void }) 
           menu.kind === 'free' ? (
             <Input {...p} spellCheck={false} {...form.register('model')} />
           ) : (
-            <Select {...p} {...form.register('model')}>
+            <Select
+              {...p}
+              {...form.register('model')}
+              // Controlled: what is shown is what is saved, whichever option is first and however
+              // the options change under an open form (a provider switched back, the keys loaded).
+              value={model}
+            >
               {model === '' ? <option value="">Choose a model</option> : null}
               {model !== '' && !listed ? (
                 <option value={model}>{optionText(model, false)}</option>

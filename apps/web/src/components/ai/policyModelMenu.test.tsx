@@ -142,6 +142,59 @@ describe('the Model menu', () => {
     expect(modelMenu()).toHaveValue('claude-haiku-5-5');
   });
 
+  // The menu shows what the form will save, whichever option is first (tl on #1094).
+  it('switching away and back shows the task’s own model, not the first one listed', async () => {
+    const user = userEvent.setup();
+    setup([
+      key('a', 'anthropic', {}, [listed(['claude-sonnet-5-5', 'claude-haiku-5-5'])]),
+      key('o', 'openai', {}, [listed(['gpt-a', 'gpt-b'])]),
+    ]);
+    await open(user);
+    await waitFor(() => expect(modelMenu()).toHaveValue('claude-haiku-5-5'));
+    await user.selectOptions(screen.getByLabelText('Provider'), 'openai');
+    await user.selectOptions(screen.getByLabelText('Provider'), 'anthropic');
+    expect(modelMenu()).toHaveValue('claude-haiku-5-5');
+    expect(
+      (within(modelMenu()).getByRole('option', { selected: true }) as HTMLOptionElement).value,
+    ).toBe('claude-haiku-5-5');
+  });
+
+  it('the keys arriving under an open form keep the task’s own model shown', async () => {
+    const user = userEvent.setup();
+    let arrive: (v: unknown) => void = () => undefined;
+    const later = new Promise((r) => (arrive = r));
+    const data: PoliciesResponse = {
+      items: [
+        {
+          taskKey: 'comms.classify',
+          description: 'Classify',
+          defaultPolicy: DEFAULT,
+          override: null,
+        },
+      ],
+      budget: { perTaskDailyUsd: 5 },
+    };
+    mockApi({
+      'GET /ai/policies': () => data,
+      'GET /ai/keys': async () => {
+        await later;
+        return {
+          items: [key('a', 'anthropic', {}, [listed(['claude-sonnet-5-5', 'claude-haiku-5-5'])])],
+        };
+      },
+    });
+    renderWithProviders(<PolicyEditor />);
+    await open(user);
+    expect(modelMenu()).toHaveValue('claude-haiku-5-5');
+    arrive(null);
+    await waitFor(() =>
+      expect(options()).toEqual(['claude-sonnet-5-5', 'claude-haiku-5-5 (default)']),
+    );
+    expect(
+      (within(modelMenu()).getByRole('option', { selected: true }) as HTMLOptionElement).value,
+    ).toBe('claude-haiku-5-5');
+  });
+
   it('a provider with no key lists nothing and says why, with the way to Provider keys', async () => {
     const user = userEvent.setup();
     setup([key('a', 'anthropic', {}, [listed(['claude-haiku-5-5'])])]);
