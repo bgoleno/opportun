@@ -6,7 +6,8 @@ import type { FastifyBaseLogger } from 'fastify';
 import { AiUnavailableError } from '@opportun/ai';
 import type { ClassifyWait } from '@opportun/core';
 import { z } from 'zod';
-import { lockScope, withTransaction, type Db } from '../db/client';
+import { lockScope, withTransaction, type Db, type Exec } from '../db/client';
+import { aiTarget } from '../lib/ai';
 import { enqueue } from '../lib/jobQueue';
 import { CLASSIFY_WAITING_KIND } from '../lib/mailClassifyQueue';
 import { racePoint } from '../lib/racePoints';
@@ -14,15 +15,16 @@ import type { Storage } from '../lib/storage';
 import type { UserCtx } from '../repos/base';
 import {
   beginClassifyTry,
-  classifyKeyRejected,
   classifyWaitingHasRoom,
   clearClassifyKeyRejected,
   listWaitingMessageIds,
   setClassifyWait,
+  usersWithKeyRejected,
   usersWithWaitingMessages,
   writeClassifyKeyChangedAt,
 } from '../repos/classifyWait';
 import { keyChangeScope } from '../repos/discoveryBudget';
+import { clearKeyRefused, keyRefused, targetRefused } from '../repos/keyStop';
 import {
   bodyRefetchFor,
   classifyCommunication,
@@ -48,12 +50,38 @@ export async function enqueueClassifyWaiting(db: Db, ctx: UserCtx): Promise<stri
   );
 }
 
+/**
+ * Turns the messages that say the key was refused where what they would be classified with now is not:
+ * it can change with nothing the user did (the operator's address, at a restart), and then no end would
+ * turn them (#1073, sec). As an end does, under its locks, but that nothing is said to have changed.
+ * With no key they stay.
+ */
+async function turnUnrefused(db: Db, ctx: UserCtx): Promise<void> {
+  const unrefused = async (exec: Exec): Promise<boolean> => {
+    const target = await aiTarget(db, ctx, 'comms.classify', exec);
+    return target !== null && !(await targetRefused(exec, ctx, target));
+  };
+  if (!(await unrefused(db))) return;
+  await racePoint('classify.sweep.release');
+  await withTransaction(
+    db,
+    async (tx) => {
+      await lockScope(tx, `user:${ctx.userId}`);
+      if (await unrefused(tx)) await clearClassifyKeyRejected(tx, ctx, Date.now());
+    },
+    { scope: keyChangeScope(ctx) },
+  );
+}
+
 /** Queues a drain for each user with messages waiting, room, and no key the provider refused. */
 export async function sweepWaitingMessages(db: Db): Promise<{ queued: number }> {
+  for (const userId of await usersWithKeyRejected(db)) {
+    await turnUnrefused(db, { userId, isAdmin: false });
+  }
   let queued = 0;
   for (const userId of await usersWithWaitingMessages(db)) {
     const ctx: UserCtx = { userId, isAdmin: false };
-    if (await classifyKeyRejected(db, ctx)) continue;
+    if ((await keyRefused(db, ctx, 'comms.classify')).refused) continue;
     if (!(await classifyWaitingHasRoom(db, ctx))) continue;
     await enqueueClassifyWaiting(db, ctx);
     queued += 1;
@@ -62,9 +90,10 @@ export async function sweepWaitingMessages(db: Db): Promise<{ queued: number }> 
 }
 
 /**
- * What the caller's mail is classified with has changed (a key added, removed or found good again, or
- * the task's model policy): what a refused key left is tried again, now if there is room. If it is
- * refused still, the first call finds that out and it stops again, at the cost of that call.
+ * What the caller's mail is classified or checked with has changed (a key added, removed or found good
+ * again, or either task's model policy): the stops end, and what a refused key left is tried again, now
+ * if there is room. If it is refused still, a task's first call finds that out and it stops again, at the
+ * cost of that call.
  */
 export async function resumeClassifyAfterKeyChange(db: Db, ctx: UserCtx): Promise<void> {
   await racePoint('classify.resume');
@@ -76,6 +105,7 @@ export async function resumeClassifyAfterKeyChange(db: Db, ctx: UserCtx): Promis
       await lockScope(tx, `user:${ctx.userId}`);
       const now = Date.now();
       await writeClassifyKeyChangedAt(tx, ctx, now);
+      await clearKeyRefused(tx, ctx);
       await clearClassifyKeyRejected(tx, ctx, now);
     },
     { scope: keyChangeScope(ctx) },

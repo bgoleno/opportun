@@ -45,11 +45,13 @@ import {
   drain,
   drainsQueued,
   FOLLOW_UP,
+  haveKeys,
   HOUR,
   jobsOf,
   MINUTE,
   NOW,
   onlySchedule,
+  refusedKey,
   rowOf,
   shown,
   spend,
@@ -139,6 +141,7 @@ describe('how a first job ends', () => {
     '%s: done, its text gone, and the row says why',
     async (_name, err, calls, wait) => {
       const { app, a } = await boot();
+      await haveKeys(app, a);
       fails(err);
       const id = await arrives(app, a);
       await runTries(app);
@@ -214,6 +217,8 @@ describe('how a first job ends', () => {
 
   it('ten first jobs of a user whose key is refused: one call, and all ten say so', async () => {
     const { app, a, b } = await boot();
+    await haveKeys(app, a);
+    await haveKeys(app, b);
     fails(refused());
     const ids: string[] = [];
     for (let i = 0; i < 10; i += 1) ids.push(await arrives(app, a));
@@ -229,23 +234,19 @@ describe('how a first job ends', () => {
     expect(await waitOf(app, other)).toBe('key_rejected');
   });
 
-  it('one that came over 30 days ago stops them too', async () => {
+  it('with the one that said so gone, they are stopped still (#1073)', async () => {
     const { app, a } = await boot();
-    await stored(app, a, { wait: 'key_rejected', createdAt: NOW - 31 * DAY });
+    await refusedKey(app, a);
     const id = await arrives(app, a);
     await app.jobs.drain();
     expect(shown()).toEqual([]);
     expect(await waitOf(app, id)).toBe('key_rejected');
   });
 
-  it('one that is classified since stops nothing, whatever is left in its row', async () => {
+  it('one that says so stops nothing: what would be called does (#1073)', async () => {
     const { app, a } = await boot();
-    const done = await stored(app, a, { wait: 'key_rejected' });
-    await app.db
-      .update(communications)
-      .set({ classification: 'other' })
-      .where(eq(communications.id, done))
-      .run();
+    await haveKeys(app, a);
+    await stored(app, a, { wait: 'key_rejected' });
     const id = await arrives(app, a);
     await app.jobs.drain();
     expect((await rowOf(app, id)).classification).toBe('follow_up');
@@ -485,6 +486,7 @@ describe('the sweep and the drain', () => {
     ['key_rejected', refused()],
   ] as const)('%s stops it at the first, which says so', async (reason, err) => {
     const { app, a } = await boot();
+    await haveKeys(app, a);
     const first = await stored(app, a);
     const second = await stored(app, a);
     fails(err);
@@ -699,6 +701,7 @@ describe('the stop at a refused key, and what ends it', () => {
 
   /** Two messages whose key was refused, and one of each reason that no end takes back. */
   async function stopped(app: FastifyInstance, c: TestClient) {
+    await refusedKey(app, c);
     const ids = [
       await stored(app, c, { wait: 'key_rejected' }),
       await stored(app, c, { wait: 'key_rejected' }),
@@ -1038,7 +1041,7 @@ describe('mail that came over 30 days ago, and a new key', () => {
       ids.push(await stored(app, a, { wait: 'no_key', createdAt: OLD }));
     }
     fails(refused());
-    await addKey(a, 'openai');
+    await addKey(a, 'anthropic');
     await app.jobs.drain();
     expect(shown()).toHaveLength(1);
     for (const id of ids) expect(await waitOf(app, id)).toBe('key_rejected');

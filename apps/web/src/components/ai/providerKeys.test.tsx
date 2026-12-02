@@ -339,6 +339,199 @@ describe('ProviderKeysCard', () => {
   });
 });
 
+// Every model on the key, as its provider lists it (https://github.com/bgoleno/opportun/issues/1082).
+describe('ProviderKeysCard: all models on a key', () => {
+  const listed = (ids: string[], total = ids.length, endpoint: string | null = null) => ({
+    endpoint,
+    status: 'listed' as const,
+    ids,
+    total,
+    detail: null,
+  });
+  const summary = (r: HTMLElement, text: string) => within(r).getByText(text).closest('details');
+
+  it('shows the task models first, then every model on the key collapsed, with its count', async () => {
+    mockApi({
+      'GET /ai/keys': {
+        items: [
+          key('k', {
+            validation: { ...allOk, catalog: [listed([...THREE, 'claude-other'])] },
+          }),
+        ],
+      },
+    });
+    renderWithProviders(<ProviderKeysCard now={NOW} />);
+    const r = await row('k');
+    const tasks = summary(r, 'Models (3/3 confirmed)');
+    const all = summary(r, 'All models on this key (4)');
+    expect(all).not.toBeNull();
+    expect(all!.open).toBe(false);
+    // The task models come first.
+    expect(tasks!.compareDocumentPosition(all!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const items = within(all!).getAllByRole('listitem');
+    expect(items.map((li) => li.textContent)).toEqual([
+      'claude-opus-5-5task model',
+      'claude-sonnet-5-5task model',
+      'claude-haiku-5-5task model',
+      'claude-other',
+    ]);
+    expect(within(all!).getByRole('list').className).toContain('overflow-y-auto');
+  });
+
+  it('a key no task uses still shows its models', async () => {
+    mockApi({
+      'GET /ai/keys': {
+        items: [
+          key('k', {
+            label: 'openai',
+            validation: {
+              ...allOk,
+              provider: 'openai',
+              models: [],
+              catalog: [listed(['gpt-a', 'gpt-b'])],
+            },
+          }),
+        ],
+      },
+    });
+    renderWithProviders(<ProviderKeysCard now={NOW} />);
+    const r = within(await row('k'));
+    expect(r.getByText('Valid')).toBeInTheDocument();
+    expect(r.queryByText(/^Models \(/)).not.toBeInTheDocument();
+    expect(r.getByText('All models on this key (2)')).toBeInTheDocument();
+  });
+
+  it('a capped list says how many it shows', async () => {
+    const ids = Array.from({ length: 1000 }, (_, i) => `m-${i}`);
+    mockApi({
+      'GET /ai/keys': {
+        items: [key('k', { validation: { ...allOk, catalog: [listed(ids, 1205)] } })],
+      },
+    });
+    renderWithProviders(<ProviderKeysCard now={NOW} />);
+    const r = within(await row('k'));
+    expect(r.getByText('All models on this key (1205)')).toBeInTheDocument();
+    expect(r.getByText('Showing 1000 of 1205.')).toBeInTheDocument();
+  });
+
+  it('an endpoint per list, and one without a list or that failed is said in words', async () => {
+    mockApi({
+      'GET /ai/keys': {
+        items: [
+          key('k', {
+            label: 'openai_compatible',
+            // What the server writes when one endpoint fails: the key is not valid, and the
+            // lists of the others are still shown.
+            validation: {
+              ...allOk,
+              ok: false,
+              error: 'HTTP 500: <b>down</b>',
+              provider: 'openai_compatible',
+              models: [{ model: 'llama-4', ok: true, error: null }],
+              catalog: [
+                listed(['llama-4'], 1, 'https://a.example.com/v1'),
+                {
+                  endpoint: 'https://b.example.com/v1',
+                  status: 'no_list',
+                  ids: [],
+                  total: 0,
+                  detail: null,
+                },
+                {
+                  endpoint: 'https://c.example.com/v1',
+                  status: 'failed',
+                  ids: [],
+                  total: 0,
+                  detail: 'HTTP 500: <b>down</b>',
+                },
+              ],
+            },
+          }),
+        ],
+      },
+    });
+    renderWithProviders(<ProviderKeysCard now={NOW} />);
+    const r = within(await row('k'));
+    expect(r.getByText('All models at https://a.example.com/v1 (1)')).toBeInTheDocument();
+    expect(r.getByText('https://b.example.com/v1 gives no model list.')).toBeInTheDocument();
+    expect(
+      r.getByText(
+        'Could not read the model list at https://c.example.com/v1: HTTP 500: <b>down</b>',
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it('the provider gives no list, or it could not be read', async () => {
+    mockApi({
+      'GET /ai/keys': {
+        items: [
+          key('none', {
+            validation: {
+              ...allOk,
+              catalog: [{ endpoint: null, status: 'no_list', ids: [], total: 0, detail: null }],
+            },
+          }),
+          key('failed', {
+            validation: {
+              ...allOk,
+              catalog: [
+                { endpoint: null, status: 'failed', ids: [], total: 0, detail: 'HTTP 500: x' },
+              ],
+            },
+          }),
+        ],
+      },
+    });
+    renderWithProviders(<ProviderKeysCard now={NOW} />);
+    expect(
+      within(await row('none')).getByText('The provider gives no model list.'),
+    ).toBeInTheDocument();
+    expect(
+      within(await row('failed')).getByText('Could not read the model list: HTTP 500: x'),
+    ).toBeInTheDocument();
+  });
+
+  it('an invalid key says its reason once, with no model list', async () => {
+    mockApi({
+      'GET /ai/keys': {
+        items: [
+          key('bad', {
+            label: 'openai',
+            validation: {
+              ...valid,
+              ok: false,
+              models: [],
+              error: 'HTTP 401: bad key',
+              catalog: [
+                {
+                  endpoint: null,
+                  status: 'failed',
+                  ids: [],
+                  total: 0,
+                  detail: 'HTTP 401: bad key',
+                },
+              ],
+            },
+          }),
+        ],
+      },
+    });
+    renderWithProviders(<ProviderKeysCard now={NOW} />);
+    const r = within(await row('bad'));
+    expect(r.getByText('Invalid')).toBeInTheDocument();
+    expect(r.getByText('HTTP 401: bad key')).toBeInTheDocument();
+    expect(r.queryByText(/model list/)).not.toBeInTheDocument();
+  });
+
+  it('a check stored before the list asks for another, and is not a failure', async () => {
+    mockApi({ 'GET /ai/keys': { items: [key('old', { validation: allOk })] } });
+    renderWithProviders(<ProviderKeysCard now={NOW} />);
+    const r = within(await row('old'));
+    expect(r.getByText('Valid')).toBeInTheDocument();
+    expect(r.getByText("Validate again to list this key's models.")).toBeInTheDocument();
+  });
+});
+
 describe('aiReason', () => {
   it('appends the expired-key hint', () => {
     expect(aiReason('provider_error', 'the stored key expired on 2026-05-01')).toBe(

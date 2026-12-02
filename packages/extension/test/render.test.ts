@@ -379,3 +379,47 @@ describe('renderOutcome', () => {
     expect(renderOutcome({ kind: 'connected' }).tone).toBe('success');
   });
 });
+
+// https://github.com/bgoleno/opportun/issues/1029: what each pairing of server and extension says.
+describe('a capture whose opportunity was gone meanwhile (#1029)', () => {
+  it('new server, this extension: deleted or merged into another, not the server address', () => {
+    const shown = renderOutcome({ kind: 'opportunity_gone' });
+    expect(shown.tone).toBe('error');
+    expect(shown.text).toMatch(/deleted or merged into another/);
+    expect(shown.text).not.toMatch(/server address/);
+  });
+
+  it('new server, this extension: names the one it was merged into', () => {
+    const shown = renderOutcome({
+      kind: 'opportunity_gone',
+      mergedInto: { company: 'Globex', title: 'Platform Engineer' },
+    });
+    expect(shown.text).toMatch(/merged into Globex, Platform Engineer/);
+    expect(shown.text).not.toMatch(/deleted|server address/);
+  });
+
+  it('a long kept name is cut', () => {
+    const long = 'x'.repeat(500);
+    const shown = renderOutcome({
+      kind: 'opportunity_gone',
+      mergedInto: { company: long, title: long },
+    });
+    // Each server string is cut to MAX_SERVER_STRING (200), as the other outcomes' are.
+    expect(shown.text).toContain('x'.repeat(200));
+    expect(shown.text).not.toContain('x'.repeat(201));
+  });
+
+  it('older server, this extension: its 404 still suggests checking the address', () => {
+    expect(renderOutcome({ kind: 'invalid', status: 404, code: 'not_found' }).text).toBe(
+      'The server refused the request (404 not_found). Check the server address.',
+    );
+  });
+
+  it("new server, an older extension: the new code reads as today's sentence", () => {
+    // An older build has no opportunity_gone: its classify makes the new code an `invalid` outcome,
+    // which its render words as today. That case is unchanged here.
+    expect(renderOutcome({ kind: 'invalid', status: 404, code: 'opportunity_deleted' }).text).toBe(
+      'The server refused the request (404 opportunity_deleted). Check the server address.',
+    );
+  });
+});
