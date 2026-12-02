@@ -26,14 +26,17 @@ vi.mock('@opportun/ai', async (orig) => ({
   runStructured: vi.fn(),
 }));
 
-/** Runs while a page is read or Greenhouse is asked about a job, and whether it has the job. */
+/** Runs while a pasted link's page is read, while Greenhouse is asked about a job, and whether it has it. */
+let reading: (() => Promise<unknown>) | undefined;
 let asked: (() => Promise<unknown>) | undefined;
 let hasJob = false;
 const fetch = (async (url: string) => {
-  const now = asked;
-  asked = undefined;
+  const page = url === PAGE_URL || url === CAREERS;
+  const now = page ? reading : asked;
+  if (page) reading = undefined;
+  else asked = undefined;
   await now?.();
-  if (url === PAGE_URL)
+  if (page)
     return {
       status: 200,
       headers: new Headers({ 'content-type': 'text/plain' }),
@@ -82,6 +85,7 @@ const boards: DiscoverySource = {
 
 beforeEach(() => {
   onBoard = [posting()];
+  reading = undefined;
   asked = undefined;
   hasJob = false;
   registerSource(boards);
@@ -312,7 +316,7 @@ describe('a pasted link', () => {
   it('a link saved while its page is read: it stays, and the paste is refused', async () => {
     const { app, a, b } = await boot();
     const id = await seed(app, a);
-    asked = () => save(a, id, { postingUrl: NEW_LINK });
+    reading = () => save(a, id, { postingUrl: NEW_LINK });
     const res = await attach(a, id, { url: PAGE_URL });
     await expectRefused(app, b, id, res, { postingUrl: NEW_LINK });
   });
@@ -324,6 +328,29 @@ describe('a pasted link', () => {
     expect(res.statusCode, res.body).toBe(200);
     const facts = await factsOf(app, id);
     expect([facts.postingUrl, facts.descriptionMd]).toEqual([PAGE_URL, PAGE_TEXT]);
+  });
+
+  // Criterion 3 as the issue words it: the pasted link's own identity, proven for the company as read.
+  it('a careers link of its own, the company saved while Greenhouse is asked: 409, and nothing written', async () => {
+    const { app, a, b } = await boot();
+    const id = await seed(app, a);
+    hasJob = true;
+    asked = () => save(a, id, { companyName: 'Other Corp' });
+    const res = await attach(a, id, { url: CAREERS });
+    await expectRefused(app, b, id, res, { companyName: 'Other Corp' });
+  });
+
+  it('control: a careers link of its own, nothing saved: attached and identified', async () => {
+    const { app, a } = await boot();
+    const id = await seed(app, a);
+    hasJob = true;
+    const res = await attach(a, id, { url: CAREERS });
+    expect(res.statusCode, res.body).toBe(200);
+    const facts = await factsOf(app, id);
+    expect([facts.postingUrl, facts.atsJobRef]).toMatchObject([
+      CAREERS,
+      { externalId: JID, verifiedVia: 'gh_jid' },
+    ]);
   });
 });
 
