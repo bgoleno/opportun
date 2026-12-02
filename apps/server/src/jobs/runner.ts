@@ -301,6 +301,32 @@ async function afterDead(
   }
 }
 
+/**
+ * Hands a job that is done to its handler (JobHandler.onDone, #871), and not one whose claim was lost: read
+ * from its row, as a write whose answer was lost can have been made. Not past the demo reset's hold, whose
+ * account may be another's by then; without one a job of a shared demo account has no kept write either.
+ */
+async function afterDone(db: Db, job: ClaimedJob, opts: RunOptions): Promise<void> {
+  const handler = getJobHandler(job.kind);
+  if (handler?.onDone === undefined || opts.giveUp?.aborted === true) return;
+  const parsed = handler.payloadSchema.safeParse(job.payload);
+  if (!parsed.success) return;
+  try {
+    const row = await db
+      .select({ status: jobs.status, attempts: jobs.attempts })
+      .from(jobs)
+      .where(eq(jobs.id, job.id))
+      .get();
+    if (row?.status !== 'done' || row.attempts !== job.attempts) return;
+    await handler.onDone(db, parsed.data, { userId: job.userId });
+  } catch (err) {
+    opts.services?.log?.error(
+      { 'opportun.job.id': job.id, 'opportun.job.kind': job.kind, err },
+      'what follows a job that is done failed',
+    );
+  }
+}
+
 function errorText(err: unknown): string {
   return err instanceof Error ? `${err.name}: ${err.message}` : String(err);
 }
@@ -538,7 +564,14 @@ async function runHandler(
       return { outcome: 'retry', errorType: errorType(err) };
     }
   }
-  await writeRow(job, opts, (own) => finish(db, job.id, 'done', now(), undefined, transient, own));
+  const after = () => afterDone(db, job, opts);
+  await writeRow(
+    job,
+    opts,
+    (own) => finish(db, job.id, 'done', now(), undefined, transient, own),
+    after,
+  );
+  await after();
   return { outcome: 'done' };
 }
 

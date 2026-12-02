@@ -719,13 +719,14 @@ describe('POST /opportunities/:id/find-posting', () => {
       });
       expect(undo.statusCode).toBe(409);
       // What user_confirmed guarded: neither a re-derive nor a check takes the text as the
-      // employer's. The board is there to be read, with other text.
+      // employer's. The board is there to be read, with other text. A check ends at once on a posting
+      // that is settled (#871).
       const sctx = { fetch: missingFetch, log: { warn: () => undefined } } as never;
       await expect(rederivePosting(app.db, ctxOf(a), id, sctx)).rejects.toMatchObject({
         code: 'already_described',
       });
       await reconcilePosting(app.db, ctxOf(a), id, sctx);
-      expect(await state(app, a, id)).toEqual(['needs_review', 'edited', MINE]);
+      expect(await state(app, a, id)).toEqual(['confirmed', null, MINE]);
     });
 
     it('matched, then edited, only the link changed: named and recorded, still matched', async () => {

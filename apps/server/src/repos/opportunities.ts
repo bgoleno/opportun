@@ -539,6 +539,19 @@ export const searchBasisOf = (opp: SearchBasis): SearchBasis => ({
   postingUrl: opp.postingUrl,
 });
 
+/**
+ * `was`, or with the very link that was found, where that is the opportunity's by now: another search found
+ * the same posting and wrote it first (#871), and what this one found holds.
+ */
+export const basisWithLinkFound = (
+  was: SearchBasis,
+  found: { postingUrl?: string | null },
+  now: SearchBasis,
+): SearchBasis =>
+  found.postingUrl != null && now.postingUrl === found.postingUrl
+    ? { ...was, postingUrl: found.postingUrl }
+    : was;
+
 /** What of `was` is another in `now`: exactly, null only being null. */
 export function basisChanges(was: Partial<SearchBasis>, now: SearchBasis): BasisField[] {
   return BASIS_FIELDS.filter(
@@ -567,14 +580,75 @@ export class SearchBasisChanged extends Error {
   }
 }
 
-/** After a write that met no row: what of its basis is another now. Not found when it is gone. */
-async function basisChanged(
-  tx: Exec,
-  ctx: UserCtx,
-  id: string,
-  was: Partial<SearchBasis>,
-): Promise<SearchBasisChanged> {
-  return new SearchBasisChanged(basisChanges(was, await getViewSync(tx, ctx, id)));
+/**
+ * The posting's state as a search read it: another since, someone else settled the posting (another search,
+ * or the user), and what this one found or did not is nothing to it
+ * (https://github.com/bgoleno/opportun/issues/871).
+ */
+export type SearchState = Pick<OpportunityRow, 'postingState' | 'postingStateDetail'>;
+
+const STATE_FIELDS = [
+  ['postingState', opportunities.postingState],
+  ['postingStateDetail', opportunities.postingStateDetail],
+] as const;
+
+export const searchStateOf = (opp: SearchState): SearchState => ({
+  postingState: opp.postingState,
+  postingStateDetail: opp.postingStateDetail,
+});
+
+export const stateMoved = (was: SearchState, now: SearchState): boolean =>
+  // eslint-disable-next-line security/detect-object-injection -- a STATE_FIELDS literal
+  STATE_FIELDS.some(([field]) => was[field] !== now[field]);
+
+/** The same comparison, in a write's own condition; no state is a state. */
+function stateIs(was: SearchState): SQL | undefined {
+  return and(
+    ...STATE_FIELDS.map(([field, column]) => {
+      // eslint-disable-next-line security/detect-object-injection -- a STATE_FIELDS literal
+      const value = was[field];
+      return value === null ? isNull(column) : eq(column, value);
+    }),
+  );
+}
+
+/** A write's `ifState` no longer holds: nothing was written (#871). */
+export class PostingSuperseded extends Error {
+  override name = 'PostingSuperseded';
+}
+
+/** What a write of a search's asks of the row, in its own condition. */
+interface SearchConditions {
+  ifState?: SearchState | undefined;
+  ifBasis?: Partial<SearchBasis> | undefined;
+  ifDescription?: Pick<OpportunityRow, 'descriptionMd' | 'descriptionFingerprint'> | undefined;
+}
+
+const conditionsHold = (asked: SearchConditions): SQL | undefined =>
+  and(
+    asked.ifState === undefined ? undefined : stateIs(asked.ifState),
+    asked.ifBasis === undefined ? undefined : basisIs(asked.ifBasis),
+    asked.ifDescription === undefined ? undefined : descriptionIs(asked.ifDescription),
+  );
+
+/** Of the row as it is: the state first, then what the search went by. Nothing is said of the text. */
+export function assertSearchHolds(asked: SearchConditions, now: OpportunityView): void {
+  if (asked.ifState !== undefined && stateMoved(asked.ifState, now)) throw new PostingSuperseded();
+  if (asked.ifBasis === undefined) return;
+  const changed = basisChanges(asked.ifBasis, now);
+  if (changed.length > 0) throw new SearchBasisChanged(changed);
+}
+
+/** After a write that met no row: which of its conditions it was. Not found when the row is gone. */
+async function unmet(tx: Exec, ctx: UserCtx, id: string, asked: SearchConditions): Promise<Error> {
+  try {
+    assertSearchHolds(asked, await getViewSync(tx, ctx, id));
+  } catch (err) {
+    return err as Error;
+  }
+  if (asked.ifDescription !== undefined) return new DescriptionChanged();
+  // As they were again by now.
+  return asked.ifBasis === undefined ? new PostingSuperseded() : new SearchBasisChanged([]);
 }
 
 /** What an attach or a check settles with the fields it writes. */
@@ -596,10 +670,8 @@ export class DescriptionChanged extends Error {
  */
 const userScope = (ctx: UserCtx): string => `user:${ctx.userId}`;
 
-interface UpdateOptions {
+interface UpdateOptions extends SearchConditions {
   atsJobRef?: AtsJobRef | null;
-  ifDescription?: Pick<OpportunityRow, 'descriptionMd' | 'descriptionFingerprint'>;
-  ifBasis?: Partial<SearchBasis>;
   settle?: (was: OpportunityView) => PostingSettle;
 }
 
@@ -625,7 +697,8 @@ export async function updateOpportunity(
    * fingerprint: a user's save leaves the fingerprint as it was, which is how it is known to be
    * theirs (lib/postingFingerprint).
    *
-   * `ifBasis`: the same for what a search went by (#892), or SearchBasisChanged.
+   * `ifBasis`: the same for what a search went by (#892), or SearchBasisChanged. `ifState`: for the
+   * posting's state as the search read it (#871), or PostingSuperseded, which comes before both.
    *
    * `settle`: the posting's state and identity, written by the same statement, so a link is never there
    * without its identity. Made from the row this write replaces, which is held from that read on; it only
@@ -675,10 +748,7 @@ async function updateOnce(
       if (!(await lockOpportunityRow(tx, ctx, id, true))) throw notFound();
       // Not all that write the row take the user's lock: from here it is as it stays.
       current = await getViewSync(tx, ctx, id);
-      if (opts.ifBasis !== undefined) {
-        const changed = basisChanges(opts.ifBasis, current);
-        if (changed.length > 0) throw new SearchBasisChanged(changed);
-      }
+      assertSearchHolds(opts, current);
       settled = opts.settle?.(current);
       requisitionChanges =
         settled !== undefined && !sameRequisition(current.atsJobRef, settled.atsJobRef);
@@ -726,19 +796,11 @@ async function updateOnce(
         ...(changesKey ? { dedupeKey: key } : {}),
         updatedAt: now,
       })
-      .where(
-        and(
-          owned(ctx, id),
-          opts.ifDescription === undefined ? undefined : descriptionIs(opts.ifDescription),
-          opts.ifBasis === undefined ? undefined : basisIs(opts.ifBasis),
-        ),
-      )
+      .where(and(owned(ctx, id), conditionsHold(opts)))
       .returning({ id: opportunities.id });
     if (written.length === 0) {
-      if (opts.ifBasis !== undefined) {
-        const changed = await basisChanged(tx, ctx, id, opts.ifBasis);
-        if (changed.fields.length > 0 || opts.ifDescription === undefined) throw changed;
-      }
+      if (opts.ifBasis !== undefined || opts.ifState !== undefined)
+        throw await unmet(tx, ctx, id, opts);
       // Deleted while this waited for its row (#917), or the condition no longer holds.
       throw opts.ifDescription === undefined ? notFound() : new DescriptionChanged();
     }
@@ -839,19 +901,25 @@ function sameRequisition(
  * Records the ATS identity proven for the posting link the opportunity has now (#398: an
  * embedded Greenhouse job checked on Greenhouse's API), and nothing else: the description, the
  * posting state and the link stay as they are. Written only while the link, the company, whose boards
- * were asked (#785), and the title are still `was`'s (#892) and no identity is set, so one changed
- * meanwhile, or an identity a writer set meanwhile, wins. Returns the opportunity, or null when it was not written.
+ * were asked (#785), the title (#892) and the posting's state (#871) are still `was`'s and no identity is
+ * set, so one changed meanwhile, or an identity a writer set meanwhile, wins. Returns the opportunity, or null when it was not written.
  */
 export async function recordAtsJobRef(
   db: Db,
   ctx: UserCtx,
-  was: SearchBasis & { id: string },
+  was: SearchBasis & SearchState & { id: string },
   ref: AtsJobRef,
 ): Promise<OpportunityView | null> {
   const written = await db
     .update(opportunities)
     .set({ atsJobRef: ref, updatedAt: Date.now() })
-    .where(and(owned(ctx, was.id), basisIs(searchBasisOf(was)), isNull(opportunities.atsJobRef)))
+    .where(
+      and(
+        owned(ctx, was.id),
+        conditionsHold({ ifState: was, ifBasis: searchBasisOf(was) }),
+        isNull(opportunities.atsJobRef),
+      ),
+    )
     .returning({ id: opportunities.id });
   return written.length === 0 ? null : await getOpportunity(db, ctx, was.id);
 }
@@ -875,12 +943,12 @@ export async function setPostingState(
     atsJobRef?: AtsJobRef | null;
     descriptionFingerprint?: string | null;
   },
-  /** Written only while what a search went by is the same (#892), or SearchBasisChanged. */
-  opts: { ifBasis?: Partial<SearchBasis> } = {},
+  /** Written only while they hold (updateOpportunity's), or the error that says which does not. */
+  opts: SearchConditions = {},
 ): Promise<OpportunityView> {
   // Starts over as a link's save does (#961), so a caller with an `atsJobRef` is in no transaction of its
   // own, and holds no lock that comes after an attempt's: what that one holds would be kept.
-  return await withEveryAttempt(() => setPostingStateOnce(db, ctx, id, patch, opts.ifBasis));
+  return await withEveryAttempt(() => setPostingStateOnce(db, ctx, id, patch, opts));
 }
 
 async function setPostingStateOnce(
@@ -888,7 +956,7 @@ async function setPostingStateOnce(
   ctx: UserCtx,
   id: string,
   patch: Parameters<typeof setPostingState>[3],
-  ifBasis: Partial<SearchBasis> | undefined,
+  asked: SearchConditions,
 ): Promise<OpportunityView> {
   return await withTransaction(db, async (tx) => {
     await getViewSync(tx, ctx, id); // not found
@@ -919,10 +987,10 @@ async function setPostingStateOnce(
           : { descriptionFingerprint: patch.descriptionFingerprint }),
         updatedAt: now,
       })
-      .where(and(owned(ctx, id), ifBasis === undefined ? undefined : basisIs(ifBasis)))
+      .where(and(owned(ctx, id), conditionsHold(asked)))
       .returning({ id: opportunities.id });
-    if (written.length === 0 && ifBasis !== undefined)
-      throw await basisChanged(tx, ctx, id, ifBasis);
+    if (written.length === 0 && Object.values(asked).some((c) => c !== undefined))
+      throw await unmet(tx, ctx, id, asked);
     // Another ATS identity under a live attempt (#144): it says so and its review lapses.
     if (requisitionChanges) await markPostingChanged(tx, ctx, lockedAttempt, id, now);
     return await getViewSync(tx, ctx, id);
@@ -931,20 +999,23 @@ async function setPostingStateOnce(
 
 /**
  * A search that was refused for what the user changed meanwhile (#892) leaves the posting "not finished",
- * where a search was what it waited for. What another request has settled since stays: judged by the
- * statement that writes it.
+ * where a search was what it waited for. Only while its state is the one that search started on, judged by
+ * the statement that writes it: null when someone else has settled it since, a re-capture's check with its
+ * `searching` too (#871).
  */
 export async function leaveSearchUnfinished(
   db: Db,
   ctx: UserCtx,
   id: string,
-): Promise<OpportunityView> {
-  await db
+  ifState: SearchState,
+): Promise<OpportunityView | null> {
+  const left = await db
     .update(opportunities)
     .set({ postingState: 'needs_review', postingStateDetail: 'failed', updatedAt: Date.now() })
     .where(
       and(
         owned(ctx, id),
+        stateIs(ifState),
         or(
           eq(opportunities.postingState, 'searching'),
           and(
@@ -954,8 +1025,9 @@ export async function leaveSearchUnfinished(
         ),
       ),
     )
-    .run();
-  return await getOpportunity(db, ctx, id);
+    .returning({ id: opportunities.id });
+  const now = await getOpportunity(db, ctx, id);
+  return left.length === 0 && stateMoved(ifState, now) ? null : now;
 }
 
 /**

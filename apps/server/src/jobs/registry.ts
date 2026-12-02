@@ -74,6 +74,12 @@ export interface JobHandler<P> {
    */
   onDead?(db: Db, payload: P, ctx: { userId: string | null }): Promise<void>;
   /**
+   * Called once the job's row is `done` and only then (#871): for what came while it ended, and was
+   * deduped onto it. A throw is logged and changes nothing about the job. On a demo server it runs inside
+   * the hold its job had, or not at all.
+   */
+  onDone?(db: Db, payload: P, ctx: { userId: string | null }): Promise<void>;
+  /**
    * Payload fields that carry content the app does not keep, removed from the stored row when
    * the job finishes (done or dead). `comms.classify` carries the message body this way: the
    * body is not persisted anywhere else, so the job row must not become the copy that outlives

@@ -130,6 +130,9 @@ async function checked(
   over: Partial<NormalizedPosting> = {},
 ) {
   vi.mocked(runStructured).mockClear();
+  // A check runs on a posting that is not settled (#871): one that is confirmed ends at once, so each
+  // check here starts on a flagged one, as a check revived from Settings > Jobs does.
+  await set(app, id, { postingState: 'needs_review', postingStateDetail: 'failed' });
   const outcome = await reconcilePosting(app.db, ctxOf(c), id, sctx, { board: board(over) });
   expect(outcome.status).toBe('confirmed');
   expect(runStructured).toHaveBeenCalledTimes(1);

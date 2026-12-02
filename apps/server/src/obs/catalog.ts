@@ -895,6 +895,7 @@ const LOG_MESSAGE_ENTRIES: Record<string, readonly AttrKey[]> = {
   'invalid stored payload; job marked dead': ['opportun.job.id', 'opportun.job.kind'],
   "a job's row could not be written; trying again": ['opportun.job.id', 'opportun.job.kind'],
   'a dead job was not settled by its handler': ['opportun.job.id', 'opportun.job.kind'],
+  'what follows a job that is done failed': ['opportun.job.id', 'opportun.job.kind'],
   // #974: the runner's sweep.
   'a job left running with nothing running it: queued again': [
     'opportun.job.id',

@@ -443,7 +443,7 @@ export function DetailsPanel({ opp }: { opp: OpportunityView }) {
         result.outcome === 'no_description_found'
           ? "The captured page didn't carry a recognizable job description."
           : result.outcome === 'left_alone'
-            ? 'The description changed while the board was being checked, so it was kept.'
+            ? 'The posting or its description changed while the board was being checked, so it was left as it is.'
             : undefined;
       toast({ title, description, variant: 'success' });
     } catch (err) {

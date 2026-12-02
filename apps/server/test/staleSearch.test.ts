@@ -184,6 +184,9 @@ async function draft(app: FastifyInstance, c: TestClient, id: string): Promise<s
   return submission.id;
 }
 
+/** What a check runs on (#871: not a posting that is settled). */
+const FLAGGED = { postingState: 'needs_review' as const, postingStateDetail: 'failed' as const };
+
 /** A row as it compares with another user's: no ids or times, and the company by its name. */
 async function factsOf(app: FastifyInstance, id: string) {
   const row = (await app.db.select().from(opportunities).where(eq(opportunities.id, id)).get())!;
@@ -538,12 +541,10 @@ describe('what is left as it was', () => {
         .where(eq(opportunities.id, id))
         .run();
     };
-    expect(await check(app, a, id)).toEqual({
-      status: 'left_alone',
-      detail: 'user_confirmed',
-      stopped: true,
-    });
+    // The state first (#871): nothing is said of the rest.
+    expect(await check(app, a, id)).toEqual({ status: 'superseded', detail: null });
     expect(await stateOf(app, id)).toEqual(['confirmed', 'user_confirmed']);
+    expect(await entriesOf(app, id)).toEqual([]);
   });
 
   it.each(SMALL)(
@@ -630,12 +631,12 @@ describe('what is left as it was', () => {
       onBoard.examplecorp = [posting({ title: `${TITLE}${stopped ? '' : ' II'}` })];
       await app.db
         .update(opportunities)
-        .set({ atsJobRef: null, postingUrl: OLD_LINK })
+        .set({ atsJobRef: null, postingUrl: OLD_LINK, ...FLAGGED })
         .where(eq(opportunities.id, id))
         .run();
       if (stopped) held = () => save(a, id, { title: OTHER_TITLE });
       const outcome = await check(app, a, id);
-      expect(outcome.status).toBe(stopped ? 'left_alone' : 'confirmed');
+      expect(outcome.status).toBe(stopped ? 'needs_review' : 'confirmed');
       const row = await app.db
         .select()
         .from(applicationSubmissions)
@@ -835,6 +836,7 @@ describe('one statement', () => {
         .where(eq(opportunities.id, id))
         .run();
       const submissionId = await draft(app, a, id);
+      await app.db.update(opportunities).set(FLAGGED).where(eq(opportunities.id, id)).run();
       onBoard.examplecorp = [posting({ externalId: '7', postingUrl: jobUrl('examplecorp', '7') })];
       let go!: () => void;
       const gate = new Promise<void>((r) => (go = r));
@@ -1171,6 +1173,7 @@ describe('a check, beside what else it reads', () => {
       postingUrl: link,
     });
     const submissionId = await draft(app, a, id);
+    await app.db.update(opportunities).set(FLAGGED).where(eq(opportunities.id, id)).run();
     onBoard.examplecorp = [posting({ postingUrl: null, externalId: '7' })];
     expect(await check(app, a, id)).toEqual({ status: 'confirmed', detail: null });
     expect((await factsOf(app, id)).atsJobRef).toMatchObject({ externalId: '1000001' });
@@ -1208,13 +1211,13 @@ describe('a check, beside what else it reads', () => {
       onBoard.examplecorp = [posting({ postingUrl: null, externalId: '7' })];
       const pause = pauseAt('opportunities.update.attemptLocked');
       let submissionId = '';
-      const [outcome] = await Promise.all([
-        check(app, a, id),
+      const [res] = await Promise.all([
+        find(a, id),
         whileParked(pause, async () => {
           submissionId = await draft(app, a, id);
         }),
       ]);
-      expect(outcome).toEqual({ status: 'confirmed', detail: null });
+      expect(res.json()).toMatchObject({ outcome: 'attached' });
       const row = await app.db
         .select()
         .from(applicationSubmissions)

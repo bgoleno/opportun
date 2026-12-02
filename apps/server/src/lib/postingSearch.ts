@@ -129,7 +129,9 @@ type Found = (
   /** Said to the user beside the outcome (a large board read only in part). */
   note?: string;
 };
-/** `searchedFor`: what the search went by, as it read it (#892). */
+/**
+ * `searchedFor`: what the search went by, as it read it (#892). The posting's state a caller goes by is of
+ * its own first read (#871): a confirm that lands before this one is what its action started beside. */
 export type FindOutcome = Found & { searchedFor: SearchBasis };
 
 interface Board {

@@ -540,6 +540,25 @@ describe('the Description card keeps a way to look the posting up', () => {
     });
   });
 
+  // The text, or the state: another search or the user settled it meanwhile (#871).
+  it('says that it was left as it is, when the posting or its description changed meanwhile', async () => {
+    const user = userEvent.setup();
+    const shown = opp({ descriptionMd: 'What it says.', hasCapturedPage: true });
+    mockApi({
+      'GET /opportunities/opp-1/attachments': { items: [], total: 0 },
+      'POST /opportunities/opp-1/posting/rederive': { outcome: 'left_alone', opportunity: shown },
+    });
+    renderWithProviders(<DetailsPanel opp={shown} />);
+    await user.click(await screen.findByRole('button', { name: /re-derive from capture/i }));
+    const dialog = await screen.findByRole('dialog', { name: /re-derive this description/i });
+    await user.click(within(dialog).getByRole('button', { name: 'Re-derive' }));
+    expect(
+      await toastRegion().findByText(
+        'The posting or its description changed while the board was being checked, so it was left as it is.',
+      ),
+    ).toBeInTheDocument();
+  });
+
   it('says so, and changes nothing, when the capture carries no description', async () => {
     const user = userEvent.setup();
     mockApi({

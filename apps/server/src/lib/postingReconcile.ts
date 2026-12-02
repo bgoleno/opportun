@@ -17,7 +17,7 @@ import { HttpError } from './errors';
 import { boardReadAtsJobRef, postingAtsJobRefKeeping } from './atsJobRef';
 import { httpLink } from './httpLink';
 import { ofSeveralPostings, ownPage } from './ownPosting';
-import { descriptionFingerprint } from './postingFingerprint';
+import { descriptionFingerprint, isSystemWritten } from './postingFingerprint';
 import { mergePostingText } from './postingMerge';
 import { racePoint } from './racePoints';
 import { type BodyReader, type ReadFrom } from './postingSearch';
@@ -34,24 +34,32 @@ import {
 import type { UserCtx } from '../repos/base';
 import {
   basisChanges,
+  basisWithLinkFound,
   DescriptionChanged,
   getOpportunity,
   leaveSearchUnfinished,
+  PostingSuperseded,
   SearchBasisChanged,
   searchBasisOf,
+  searchStateOf,
   setPostingState,
+  stateMoved,
   updateOpportunity,
   type BasisField,
   type OpportunityView,
   type SearchBasis,
+  type SearchState,
 } from '../repos/opportunities';
 
 /** The board search needs a body reader only for links found in linked mail; none here. */
 export const noBodies: BodyReader = async () => '';
 
 export interface ReconcileOutcome {
-  /** 'left_alone' (#858): the description changed meanwhile, and the state is as it was too. */
-  status: 'confirmed' | 'needs_review' | 'left_alone';
+  /**
+   * 'left_alone' (#858): the description changed meanwhile, and the state is as it was too. 'superseded'
+   * (#871): someone else settled the posting meanwhile, so nothing was written.
+   */
+  status: 'confirmed' | 'needs_review' | 'left_alone' | 'superseded';
   detail: PostingStateDetail | null;
   /** What was found was for values the user has changed, so it was not used (#892). */
   stopped?: true;
@@ -211,6 +219,33 @@ export async function writeReconcileNote(
   });
 }
 
+const SUPERSEDED: ReconcileOutcome = { status: 'superseded', detail: null };
+
+interface FlagConditions {
+  ifState: SearchState;
+  ifBasis?: SearchBasis;
+  ifDescription?: OpportunityView;
+}
+
+/** How often a text that changes under a check is judged again, before it is said not to have finished. */
+export const TEXT_TRIES = 3;
+/** Ends a check whose opportunity's description did not stay the same for long enough. */
+export const flagUnsettled = (
+  db: Db,
+  ctx: UserCtx,
+  opportunityId: string,
+  ifState: SearchState,
+): Promise<ReconcileOutcome> =>
+  flag(
+    db,
+    ctx,
+    opportunityId,
+    'failed',
+    () =>
+      'The description kept changing while the board was being checked, so nothing was changed. Try Find posting again.',
+    { ifState },
+  );
+
 export async function flag(
   db: Db,
   ctx: UserCtx,
@@ -220,8 +255,8 @@ export async function flag(
   detail: Exclude<PostingStateDetail, 'user_confirmed'>,
   /** Of the opportunity as it was written: a company renamed meanwhile is said by its new name. */
   noteBody: (opp: OpportunityView) => string,
-  /** What a search said it for (#892): changed since, it says nothing. */
-  ifBasis?: SearchBasis,
+  /** What it is said for: the state, and a search's basis or the text. Another since, it is not said. */
+  asked: FlagConditions,
 ): Promise<ReconcileOutcome> {
   let flagged: OpportunityView;
   try {
@@ -230,11 +265,12 @@ export async function flag(
       ctx,
       opportunityId,
       { postingState: 'needs_review', postingStateDetail: detail },
-      ifBasis === undefined ? {} : { ifBasis },
+      asked,
     );
   } catch (err) {
+    if (err instanceof PostingSuperseded) return SUPERSEDED;
     if (err instanceof SearchBasisChanged)
-      return await stopSearch(db, ctx, opportunityId, err.fields);
+      return await stopSearch(db, ctx, opportunityId, err.fields, asked.ifState, asked.ifBasis);
     throw err;
   }
   await writeReconcileNote(db, ctx, opportunityId, detail, noteBody(flagged));
@@ -266,8 +302,33 @@ export async function stopSearch(
   ctx: UserCtx,
   opportunityId: string,
   fields: readonly BasisField[],
+  /** The state the search started on: another by now, nothing of it is said (#871). */
+  ifState: SearchState,
+  /** What the search went by, where it is known. */
+  searchedFor?: Partial<SearchBasis>,
 ): Promise<ReconcileOutcome> {
-  const now = await leaveSearchUnfinished(db, ctx, opportunityId);
+  await racePoint('posting.stopSearch');
+  // A captured page's link put where there was none, while a check that started on `searching` read the
+  // board: a re-capture's fill, whose own check was deduped onto this one (tl on #1087). `searching` is left
+  // as it is, for the check queued once this job is done (queueLeftCheck), which reads the new link. Only
+  // from none: once there is a link this cannot come again, so at most one more check follows. A link the
+  // user typed in ends it as one that did not finish, as any other change of theirs does (#892).
+  if (
+    ifState.postingState === 'searching' &&
+    searchedFor?.postingUrl === null &&
+    fields.length === 1 &&
+    fields[0] === 'posting link'
+  ) {
+    const was = await getOpportunity(db, ctx, opportunityId);
+    const captured = (await listCaptures(db, ctx, opportunityId)).some(
+      (page) => page.externalUrl === was.postingUrl,
+    );
+    if (captured && !stateMoved(ifState, was)) {
+      return { status: 'left_alone', detail: null, stopped: true };
+    }
+  }
+  const now = await leaveSearchUnfinished(db, ctx, opportunityId, ifState);
+  if (now === null) return SUPERSEDED;
   const what = fields.length === 0 ? 'opportunity' : listed(fields);
   await writeReconcileNote(
     db,
@@ -284,17 +345,23 @@ export async function stopSearch(
 }
 
 /**
- * A description that changed while the board was read stays as it is, and the timeline says so. A
+ * A description the user saved while the board was read stays as it is, and the timeline says so. A
  * posting confirmed already stays confirmed, by the user or not (#858): a write refused for the
- * description says nothing against that.
+ * description says nothing against that. Said of `now`'s text alone (#890): DescriptionChanged, with nothing
+ * said, when that is another by then.
  */
-async function leaveEdited(db: Db, ctx: UserCtx, opportunityId: string): Promise<ReconcileOutcome> {
+async function leaveEdited(
+  db: Db,
+  ctx: UserCtx,
+  now: OpportunityView,
+  asked: Pick<FlagConditions, 'ifState' | 'ifBasis'>,
+): Promise<ReconcileOutcome> {
   const body =
     'The description changed while the board was being checked, so the board search left it as it is.';
-  const now = await getOpportunity(db, ctx, opportunityId);
+  await racePoint('posting.leaveEdited');
   if (now.postingState !== 'confirmed')
-    return await flag(db, ctx, opportunityId, 'edited', () => body);
-  await writeReconcileNote(db, ctx, opportunityId, 'edited', body);
+    return await flag(db, ctx, now.id, 'edited', () => body, { ...asked, ifDescription: now });
+  await writeReconcileNote(db, ctx, now.id, 'edited', body);
   return { status: 'left_alone', detail: now.postingStateDetail };
 }
 
@@ -339,10 +406,13 @@ export async function confirm(
   readFrom?: ReadFrom,
   /** What the search that found it went by: changed since, nothing is written (#892). */
   ifBasis: SearchBasis = searchBasisOf(opp),
+  /** The posting's state as that search read it: another since, nothing is written (#871). */
+  ifState: SearchState = searchStateOf(opp),
 ): Promise<ReconcileOutcome> {
   const start = await getOpportunity(db, ctx, opp.id);
-  const stale = basisChanges(ifBasis, start);
-  if (stale.length > 0) return await stopSearch(db, ctx, opp.id, stale);
+  if (stateMoved(ifState, start)) return SUPERSEDED;
+  const stale = basisChanges(basisWithLinkFound(ifBasis, found, start), start);
+  if (stale.length > 0) return await stopSearch(db, ctx, opp.id, stale, ifState, ifBasis);
   const posting = sanitizePosting(found);
   const atsText = posting.descriptionMd ?? '';
   const capture = await capturedPage(db, ctx, opp.id);
@@ -359,22 +429,6 @@ export async function confirm(
     });
   }
 
-  // The row as it is now (#851, qa): the board read can take seconds, and a description the user
-  // saved meanwhile is theirs (D11). `opp` is what this run read before the board; anything
-  // changed since is left alone, and said so, instead of replaced with the board's copy. The
-  // write below carries the same condition (#856), for a save that lands after this read; this
-  // read also covers a posting that leaves nothing to write.
-  const now = await getOpportunity(db, ctx, opp.id);
-  // What the search went by first (#892): with both changed it is that which makes all of it void.
-  const changed = basisChanges(ifBasis, now);
-  if (changed.length > 0) return await stopSearch(db, ctx, opp.id, changed);
-  if (
-    now.descriptionMd !== opp.descriptionMd ||
-    now.descriptionFingerprint !== opp.descriptionFingerprint
-  ) {
-    return await leaveEdited(db, ctx, opp.id);
-  }
-
   const patch: OpportunityPatch = {};
   if (description !== '') {
     patch.descriptionMd = description;
@@ -386,28 +440,53 @@ export async function confirm(
   if (posting.location != null) patch.location = posting.location;
   if (posting.remote != null) patch.remote = posting.remote;
   if (posting.compNote != null) patch.compNote = posting.compNote;
-  await racePoint('posting.confirm');
-  try {
-    await writeConfirmed(db, ctx, opp, patch, {
-      ifDescription: opp,
-      ifBasis,
-      // The req identity of the URL stored with it (D25: often there is none), by the one rule every
-      // posting writer shares (lib/atsJobRef, issue #137): a board host's own. A posting out of the
-      // board read just made also proves an embedded Greenhouse job's board (#398), with no further
-      // request; otherwise a verified one is only kept.
-      settle: (was) => ({
-        postingState: 'confirmed',
-        postingStateDetail: null,
-        atsJobRef:
-          readFrom !== undefined && posting.postingUrl != null
-            ? boardReadAtsJobRef(posting, readFrom, Date.now())
-            : postingAtsJobRefKeeping(posting.postingUrl ?? was.postingUrl, was.atsJobRef),
-      }),
-    });
-  } catch (err) {
-    if (err instanceof SearchBasisChanged) return await stopSearch(db, ctx, opp.id, err.fields);
-    if (err instanceof DescriptionChanged) return await leaveEdited(db, ctx, opp.id);
-    throw err;
+  // The row as it is now (#851, qa): the board read can take seconds, and a description the user
+  // saved meanwhile is theirs (D11). `opp` is what this run read before the board; anything of theirs
+  // since is left alone, and said so, instead of replaced with the board's copy. The write below
+  // carries the same condition (#856), for a save that lands after this read. A text the system wrote
+  // meanwhile (a re-derive from the page, an enrichment) is not theirs (#890): it is replaced as the one
+  // before it would have been.
+  let replaces = opp;
+  for (let tries = 1; ; tries += 1) {
+    if (tries > TEXT_TRIES) return await flagUnsettled(db, ctx, opp.id, ifState);
+    const now = await getOpportunity(db, ctx, opp.id);
+    // The state and what the search went by first (#871, #892): they make all of it void. The write's own
+    // condition holds the state too; this read is for what is said before it: a Confirm that landed while
+    // the model read the page is the user's, and no "description kept" of this check's (tl on #1087).
+    if (stateMoved(ifState, now)) return SUPERSEDED;
+    const asked = { ifBasis: basisWithLinkFound(ifBasis, found, now), ifState };
+    const changed = basisChanges(asked.ifBasis, now);
+    if (changed.length > 0) return await stopSearch(db, ctx, opp.id, changed, ifState, ifBasis);
+    const differs =
+      now.descriptionMd !== replaces.descriptionMd ||
+      now.descriptionFingerprint !== replaces.descriptionFingerprint;
+    try {
+      if (differs && !isSystemWritten(now.descriptionMd, now.descriptionFingerprint))
+        return await leaveEdited(db, ctx, now, asked);
+      if (differs) replaces = now;
+      await racePoint('posting.confirm');
+      await writeConfirmed(db, ctx, opp, patch, {
+        ifDescription: replaces,
+        ...asked,
+        // The req identity of the URL stored with it (D25: often there is none), by the one rule every
+        // posting writer shares (lib/atsJobRef, issue #137): a board host's own. A posting out of the
+        // board read just made also proves an embedded Greenhouse job's board (#398), with no further
+        // request; otherwise a verified one is only kept.
+        settle: (was) => ({
+          postingState: 'confirmed',
+          postingStateDetail: null,
+          atsJobRef:
+            readFrom !== undefined && posting.postingUrl != null
+              ? boardReadAtsJobRef(posting, readFrom, Date.now())
+              : postingAtsJobRefKeeping(posting.postingUrl ?? was.postingUrl, was.atsJobRef),
+        }),
+      });
+      break;
+    } catch (err) {
+      if (err instanceof PostingSuperseded) return SUPERSEDED;
+      // Judged again as it is now: a link can be the one that was found (above).
+      if (!(err instanceof DescriptionChanged || err instanceof SearchBasisChanged)) throw err;
+    }
   }
 
   // Issue #247: name what changed on the timeline, not just that something did. `board` comes
