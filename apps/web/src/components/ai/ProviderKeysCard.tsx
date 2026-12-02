@@ -135,7 +135,7 @@ export function ProviderKeysCard({ now = Date.now() }: { now?: number }) {
   const items = keys.data ?? [];
 
   return (
-    <Card data-tour="ai-provider-keys">
+    <Card id="provider-keys" data-tour="ai-provider-keys">
       <CardHeader>
         <CardTitle>Provider keys</CardTitle>
         <CardDescription>

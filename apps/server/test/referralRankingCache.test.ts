@@ -10,6 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { referralRankings } from '../src/db/schema';
 import { useApi } from './api';
 import type { TestClient } from './isolation';
+import { keyLists } from './keyListing';
 
 vi.mock('@opportun/ai', async (importOriginal) => {
   const real = await importOriginal<typeof import('@opportun/ai')>();
@@ -197,8 +198,10 @@ describe('#590 criterion 5: any input changed, a fresh ranking', () => {
   ];
   for (const [name, change] of changes) {
     it(name, async () => {
-      const { a } = await boot();
+      const { app, a } = await boot();
       await addKey(a);
+      // The made-up model is on the key, as PUT asks since #1083.
+      await keyLists(app, a, 'anthropic', ['claude-made-up-model']);
       const s = await setup(a);
       const calls = rankAsSent();
       await get(a, s.oppId);
@@ -217,8 +220,9 @@ describe('#590 criterion 5: any input changed, a fresh ranking', () => {
   // Each key input on its own (the cases above can change more than one): the model alone, with
   // the rest of the policy as it was, and a new prompt version with the same text.
   it('the model alone changes', async () => {
-    const { a } = await boot();
+    const { app, a } = await boot();
     await addKey(a);
+    await keyLists(app, a, 'anthropic', ['claude-made-up-one', 'claude-made-up-two']);
     const s = await setup(a);
     const policy = (model: string) =>
       a.request({

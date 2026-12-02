@@ -14,6 +14,7 @@ const KEY: AiKey = {
   expiresAt: null,
   createdAt: NOW - 86_400_000,
   validation: null,
+  inUse: true,
 };
 
 describe('ProviderKeysCard delete (issue #74)', () => {

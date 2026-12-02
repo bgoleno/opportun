@@ -125,7 +125,7 @@ async function getProviderKey(db: Db, ctx: UserCtx, provider: string): Promise<s
 }
 
 /** The newest ai_api_key row for a provider (the one AI calls use). */
-async function providerKeyRow(
+export async function providerKeyRow(
   db: Exec,
   ctx: UserCtx,
   provider: string,

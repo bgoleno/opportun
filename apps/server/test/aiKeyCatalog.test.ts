@@ -5,8 +5,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setProviderResolveOverride, writeSetting } from '../src/lib/ai';
 import { validateAiKey } from '../src/lib/aiKeyValidate';
+import type { TaskKey } from '@opportun/ai';
 import { useApi } from './api';
-import { queryAll } from './db';
+import { queryAll, type HasDb } from './db';
+import { setPolicy } from './keyListing';
 import type { TestClient } from './isolation';
 
 const boot = useApi();
@@ -87,14 +89,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function putPolicy(c: TestClient, task: string, policy: Record<string, unknown>) {
-  const res = await c.request({
-    method: 'PUT',
-    url: `/api/v1/ai/policies/${task}`,
-    payload: { maxOutputTokens: 500, ...policy },
-  });
-  expect(res.statusCode, res.body).toBe(200);
-}
+/** In place before the key is saved: written without PUT's check of the key (#1083). */
+const putPolicy = (
+  app: HasDb,
+  c: TestClient,
+  task: TaskKey,
+  policy: Parameters<typeof setPolicy>[3],
+) => setPolicy(app, c, task, policy);
 
 async function saveKey(c: TestClient, label: string) {
   const res = await c.request({
@@ -113,8 +114,8 @@ const keys = async (c: TestClient) =>
     validation: Record<string, unknown> | null;
   }[];
 
-const compatible = (c: TestClient, baseUrl = `${ENDPOINT}/`) =>
-  putPolicy(c, 'comms.classify', { provider: 'openai_compatible', model: 'llama-4', baseUrl });
+const compatible = (app: HasDb, c: TestClient, baseUrl = `${ENDPOINT}/`) =>
+  putPolicy(app, c, 'comms.classify', { provider: 'openai_compatible', model: 'llama-4', baseUrl });
 
 describe('OpenAI', () => {
   it('a key no task uses lists every model on it, and the page has it again after a reload', async () => {
@@ -132,9 +133,9 @@ describe('OpenAI', () => {
   });
 
   it('keeps the whole list it already reads, the task models checked against it', async () => {
-    const { a } = await boot();
-    await putPolicy(a, 'comms.classify', { provider: 'openai', model: 'gpt-b' });
-    await putPolicy(a, 'resume.match', { provider: 'openai', model: 'gpt-gone' });
+    const { app, a } = await boot();
+    await putPolicy(app, a, 'comms.classify', { provider: 'openai', model: 'gpt-b' });
+    await putPolicy(app, a, 'resume.match', { provider: 'openai', model: 'gpt-gone' });
     const seen = fakeProviders(() => list(['gpt-a', 'gpt-b', 'gpt-c']));
     const { validation } = await saveKey(a, 'openai');
     expect(validation.models).toEqual([
@@ -263,7 +264,7 @@ describe('OpenAI-compatible', () => {
   it('lists each endpoint the tasks name, under its normalised address', async () => {
     const { app, a } = await boot();
     setProviderResolveOverride(app.db, resolvePublic);
-    await compatible(a);
+    await compatible(app, a);
     const seen = fakeProviders(() => list(['llama-4', 'qwen-9']));
     const { validation } = await saveKey(a, 'openai_compatible');
     expect(seen.map((r) => r.url)).toEqual([`${ENDPOINT}/models`]);
@@ -275,7 +276,7 @@ describe('OpenAI-compatible', () => {
   it('an endpoint without a model list says so', async () => {
     const { app, a } = await boot();
     setProviderResolveOverride(app.db, resolvePublic);
-    await compatible(a);
+    await compatible(app, a);
     fakeProviders(() => new Response('<html>no</html>', { status: 200 }));
     const { validation } = await saveKey(a, 'openai_compatible');
     expect(validation.catalog).toEqual([
@@ -294,9 +295,9 @@ describe('OpenAI-compatible', () => {
   it('keeps at most 1000 ids, each printable ASCII without spaces and at most 200 long, and counts what it was told', async () => {
     const { app, a } = await boot();
     setProviderResolveOverride(app.db, resolvePublic);
-    await compatible(a);
+    await compatible(app, a);
     // A task model past the cap is still found in what was read.
-    await putPolicy(a, 'resume.match', {
+    await putPolicy(app, a, 'resume.match', {
       provider: 'openai_compatible',
       model: 'm-1099',
       baseUrl: ENDPOINT,
@@ -378,8 +379,9 @@ describe('the key goes only to its own host', () => {
   ])('%s: every request, with the key or not, goes to %s', async (provider, origin) => {
     const { app, a } = await boot();
     setProviderResolveOverride(app.db, resolvePublic);
-    if (provider === 'openai_compatible') await compatible(a);
-    if (provider === 'openai') await putPolicy(a, 'comms.classify', { provider, model: 'gpt-a' });
+    if (provider === 'openai_compatible') await compatible(app, a);
+    if (provider === 'openai')
+      await putPolicy(app, a, 'comms.classify', { provider, model: 'gpt-a' });
     // Each list names other hosts, as a hostile one could: none is ever contacted.
     const seen = fakeProviders((r) =>
       r.method === 'POST'

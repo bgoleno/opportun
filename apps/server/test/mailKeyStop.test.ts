@@ -3,7 +3,7 @@
 // there). Every message is made up and the provider is mocked.
 import { AiUnavailableError, runStructured, type ModelPolicy } from '@opportun/ai';
 import { eq, like } from 'drizzle-orm';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { communications, secrets, settings, users } from '../src/db/schema';
 import { aiTarget, policyKey, setAiOverride, writeSetting } from '../src/lib/ai';
@@ -31,6 +31,7 @@ import {
   waitOf,
 } from './classifyWaitingFixtures';
 import type { TestClient } from './isolation';
+import { keyLists } from './keyListing';
 import { heldApart, pauseAt, whileParked } from './race';
 
 vi.mock('@opportun/ai', async (importOriginal) => {
@@ -119,8 +120,17 @@ const uses = (app: FastifyInstance, c: TestClient, task: Task, policy: ModelPoli
   writeSetting(app.db, ctxOf(c), policyKey(task, c.userId), { ...policy });
 const tomorrow = () => vi.setSystemTime(Date.now() + 1000);
 
-const save = (c: TestClient, task: string, policy: ModelPolicy = POLICY) =>
-  c.request({ method: 'PUT', url: `/api/v1/ai/policies/${task}`, payload: { ...policy } });
+/** A policy saved through its route: its model is on the key in use, as PUT asks since #1083. */
+async function save(app: FastifyInstance, c: TestClient, task: string, policy = POLICY) {
+  await keyLists(app, c, policy.provider, [policy.model]);
+  const res = await c.request({
+    method: 'PUT',
+    url: `/api/v1/ai/policies/${task}`,
+    payload: { ...policy },
+  });
+  expect(res.statusCode, res.body).toBe(200);
+  return res;
+}
 const reset = (c: TestClient, task: string) =>
   c.request({ method: 'DELETE', url: `/api/v1/ai/policies/${task}` });
 const addKey = (c: TestClient, label = 'anthropic') =>
@@ -251,9 +261,9 @@ describe('what ends it, each alone (#1073)', () => {
         return res;
       },
     ],
-    ['the check’s policy saved', (_app, c) => save(c, 'comms.triage')],
+    ['the check’s policy saved', (app, c) => save(app, c, 'comms.triage')],
     ['the check’s policy reset', (_app, c) => reset(c, 'comms.triage')],
-    ['classification’s policy saved', (_app, c) => save(c, 'comms.classify')],
+    ['classification’s policy saved', (app, c) => save(app, c, 'comms.classify')],
     ['classification’s policy reset', (_app, c) => reset(c, 'comms.classify')],
   ];
   it.each(ends)(
@@ -275,13 +285,16 @@ describe('what ends it, each alone (#1073)', () => {
   );
 
   it.each([
-    ['another task’s policy', (c: TestClient) => save(c, 'discovery.rank')],
-    ['a key that is checked and is not good', async (c: TestClient) => c],
+    [
+      'another task’s policy',
+      (app: FastifyInstance, c: TestClient) => save(app, c, 'discovery.rank'),
+    ],
+    ['a key that is checked and is not good', async (_app: FastifyInstance, c: TestClient) => c],
   ])('not %s', async (_n, act) => {
     const { app, a } = await boot();
     answer({ 'comms.triage': throws(refused()) });
     await gate(app, a);
-    if (_n === 'another task’s policy') await act(a);
+    if (_n === 'another task’s policy') await act(app, a);
     else {
       vi.stubGlobal(
         'fetch',
@@ -299,7 +312,7 @@ describe('what ends it, each alone (#1073)', () => {
     await gate(app, a);
     for (const total of [2, 3]) {
       tomorrow();
-      await save(a, 'comms.triage');
+      await save(app, a, 'comms.triage');
       tomorrow();
       await gate(app, a);
       await gate(app, a);
@@ -673,7 +686,7 @@ describe('the check’s 401 beside an end (#1073)', () => {
     answer({
       'comms.triage': async () => {
         tomorrow();
-        await save(a, 'comms.triage');
+        await save(app, a, 'comms.triage');
         throw refused();
       },
     });
@@ -712,6 +725,7 @@ describe('the check’s 401 beside an end (#1073)', () => {
       await markKeyRefused(
         app.db,
         ctxOf(a),
+        'comms.triage',
         (await aiTarget(app.db, ctxOf(a), 'comms.triage'))!,
         Date.now(),
       );
@@ -826,5 +840,94 @@ describe('the hourly sweep, where what is called has changed with no end (#1073,
     expect(await waitOf(app, other)).toBe('key_rejected');
     expect(await waitOf(app, id!)).toBe('key_rejected');
     expect(await jobsOf(app, 'comms.classify_waiting')).toEqual([]);
+  });
+});
+
+// A refusal marks a target only when the calling task's own present target is that target
+// (https://github.com/bgoleno/opportun/issues/1090, tl on #1089). Here the task is moved to another
+// provider while its call runs, with nothing of what saving it ends run yet (as when the end that
+// follows the save throws): the 401 is of the new provider, not of what both tasks used before.
+describe('a task moved to another provider during its call (#1090)', () => {
+  it('classification’s 401: nothing is marked, and the check goes on', async () => {
+    const { app, a } = await boot();
+    await key(app, a, 'openai');
+    answer({
+      'comms.classify': async () => {
+        if (calls('comms.classify') > 1) return FOLLOW_UP;
+        await uses(app, a, 'comms.classify', OPENAI);
+        throw refused();
+      },
+    });
+    await stored(app, a);
+    await drain(app, a);
+    expect(await readRefused(app.db, ctxOf(a))).toEqual(new Set());
+    expect((await keyRefused(app.db, ctxOf(a), 'comms.triage')).refused).toBe(false);
+    answer({ 'comms.triage': () => NOT });
+    await gate(app, a);
+    expect(calls('comms.triage')).toBe(1);
+  });
+
+  it('the check’s 401: nothing is marked, and classification goes on', async () => {
+    const { app, a } = await boot();
+    await key(app, a, 'openai');
+    answer({
+      'comms.triage': async () => {
+        await uses(app, a, 'comms.triage', OPENAI);
+        throw refused();
+      },
+    });
+    await gate(app, a);
+    expect(await readRefused(app.db, ctxOf(a))).toEqual(new Set());
+    expect((await keyRefused(app.db, ctxOf(a), 'comms.classify')).refused).toBe(false);
+    const id = await stored(app, a);
+    await drain(app, a);
+    expect((await rowOf(app, id)).classification).toBe('follow_up');
+  });
+
+  it('control: a task still on the target it called is marked, as before', async () => {
+    const { app, a } = await boot();
+    answer({ 'comms.triage': throws(refused()) });
+    await gate(app, a);
+    expect((await readRefused(app.db, ctxOf(a))).size).toBe(1);
+  });
+});
+
+// One user's error in the hourly sweep is logged, and the sweep goes on to the users after them
+// (https://github.com/bgoleno/opportun/issues/1090, tl on #1089).
+describe('the hourly sweep, one user failing (#1090)', () => {
+  it('the error is logged, the others are still turned, and theirs are left as they were', async () => {
+    const { app, a, b } = await boot();
+    const ofA = await stored(app, a, { wait: 'key_rejected' });
+    const ofB = await stored(app, b, { wait: 'key_rejected' });
+    // The first user the sweep turns fails there, whichever of the two it is.
+    let failed = false;
+    setRaceHook(async (point) => {
+      if (point !== 'classify.sweep.release' || failed) return;
+      failed = true;
+      throw new Error('made up: this user’s turn fails');
+    });
+    const log = { error: vi.fn(), warn: vi.fn() };
+    await sweepWaitingMessages(app.db, log as unknown as FastifyBaseLogger);
+    expect(failed).toBe(true);
+    const waits = [await waitOf(app, ofA), await waitOf(app, ofB)].sort();
+    expect(waits).toEqual(['key_rejected', 'provider_error']);
+    expect(log.error).toHaveBeenCalledTimes(1);
+    const [fields, message] = log.error.mock.calls[0]!;
+    expect(message).toMatch(/sweep/);
+    expect(fields).toMatchObject({ err: expect.any(Error) });
+    expect([a.userId, b.userId]).toContain((fields as Record<string, unknown>)['user.id']);
+  });
+
+  it('control: with no error, both are turned and nothing is logged', async () => {
+    const { app, a, b } = await boot();
+    const ofA = await stored(app, a, { wait: 'key_rejected' });
+    const ofB = await stored(app, b, { wait: 'key_rejected' });
+    const log = { error: vi.fn(), warn: vi.fn() };
+    await sweepWaitingMessages(app.db, log as unknown as FastifyBaseLogger);
+    expect([await waitOf(app, ofA), await waitOf(app, ofB)]).toEqual([
+      'provider_error',
+      'provider_error',
+    ]);
+    expect(log.error).not.toHaveBeenCalled();
   });
 });

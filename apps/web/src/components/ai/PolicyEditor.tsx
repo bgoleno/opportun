@@ -2,7 +2,7 @@
 // reset to the built-in default. Defaults come from the server (config data), never from this file.
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Pencil } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import { FormError } from '@/components/FormError';
@@ -24,12 +24,16 @@ import { applyServerError, numberText } from '@/lib/forms';
 import {
   providerLabel,
   PROVIDERS,
+  useAiKeys,
   usePolicies,
   useResetPolicy,
   useSavePolicy,
+  useValidateKey,
   type ModelPolicy,
+  type ProviderId,
   type TaskPolicy,
 } from './api';
+import { modelMenu, type ModelMenu } from './modelMenu';
 
 /** Mirrors the server's MAX_PRICE_OVERRIDE_USD_PER_MTOK. */
 const MAX_PRICE = 10_000;
@@ -56,7 +60,7 @@ function isAllowedBaseUrl(raw: string): boolean {
 const PolicyFormSchema = z
   .object({
     provider: z.enum(PROVIDERS),
-    model: z.string().trim().min(1, 'Enter a model id').max(200),
+    model: z.string().trim().min(1, 'Choose or enter a model').max(200),
     maxOutputTokens: z
       .string()
       .trim()
@@ -118,6 +122,35 @@ function PolicyForm({ task, onDone }: { task: TaskPolicy; onDone: () => void }) 
   });
   const { errors, isSubmitting } = form.formState;
   const provider = form.watch('provider');
+  const model = form.watch('model');
+  // From GET /ai/keys, which the page has already loaded: no provider is asked (#1083).
+  const keys = useAiKeys();
+  const validate = useValidateKey();
+  const menu = modelMenu(keys.data ?? [], provider, form.watch('baseUrl'));
+  const initial = task.override ?? task.defaultPolicy;
+  const isDefault = (id: string) =>
+    task.defaultPolicy.provider === provider && task.defaultPolicy.model === id;
+  const listed = menu.kind === 'list' && menu.ids.includes(model);
+  /** A model the menu offers, as its option reads. */
+  const optionText = (id: string, available: boolean) => {
+    const notes = [
+      isDefault(id) ? 'default' : null,
+      available ? null : 'not available on the key in use',
+    ];
+    const said = notes.filter((n) => n !== null);
+    return said.length === 0 ? id : `${id} (${said.join(', ')})`;
+  };
+  /** Another provider: a model of the one before does not belong to it, but the task's own comes back. */
+  const onProvider = (next: ProviderId) => {
+    if (next === initial.provider) {
+      form.setValue('model', initial.model);
+      return;
+    }
+    const nextMenu = modelMenu(keys.data ?? [], next, form.getValues('baseUrl'));
+    if (!(nextMenu.kind === 'list' && nextMenu.ids.includes(form.getValues('model')))) {
+      form.setValue('model', '');
+    }
+  };
 
   const submit = form.handleSubmit(async (values) => {
     setFormError(null);
@@ -144,7 +177,13 @@ function PolicyForm({ task, onDone }: { task: TaskPolicy; onDone: () => void }) 
       <FormError message={formError} className="sm:col-span-2" />
       <FormField label="Provider" error={errors.provider?.message}>
         {(p) => (
-          <Select {...p} {...form.register('provider')}>
+          <Select
+            {...p}
+            {...form.register('provider', {
+              onChange: (e: { target: { value: string } }) =>
+                onProvider(e.target.value as ProviderId),
+            })}
+          >
             {PROVIDERS.map((id) => (
               <option key={id} value={id}>
                 {providerLabel(id)}
@@ -153,8 +192,36 @@ function PolicyForm({ task, onDone }: { task: TaskPolicy; onDone: () => void }) 
           </Select>
         )}
       </FormField>
-      <FormField label="Model" error={errors.model?.message}>
-        {(p) => <Input {...p} spellCheck={false} {...form.register('model')} />}
+      <FormField
+        label="Model"
+        error={errors.model?.message}
+        hint={modelNotice(menu, provider, validate)}
+      >
+        {(p) =>
+          menu.kind === 'free' ? (
+            <Input {...p} spellCheck={false} {...form.register('model')} />
+          ) : (
+            <Select
+              {...p}
+              {...form.register('model')}
+              // Controlled: what is shown is what is saved, whichever option is first and however
+              // the options change under an open form (a provider switched back, the keys loaded).
+              value={model}
+            >
+              {model === '' ? <option value="">Choose a model</option> : null}
+              {model !== '' && !listed ? (
+                <option value={model}>{optionText(model, false)}</option>
+              ) : null}
+              {menu.kind === 'list'
+                ? menu.ids.map((id) => (
+                    <option key={id} value={id}>
+                      {optionText(id, true)}
+                    </option>
+                  ))
+                : null}
+            </Select>
+          )
+        }
       </FormField>
       <FormField label="Max output tokens" error={errors.maxOutputTokens?.message}>
         {(p) => <Input {...p} inputMode="numeric" {...form.register('maxOutputTokens')} />}
@@ -220,6 +287,64 @@ function PolicyForm({ task, onDone }: { task: TaskPolicy; onDone: () => void }) 
         ) : null}
       </div>
     </form>
+  );
+}
+
+const toKeys = (
+  <a href="#provider-keys" className="underline underline-offset-2">
+    Provider keys
+  </a>
+);
+
+/** Why the menu offers what it does, and Validate when the key's list is older than the key. */
+function modelNotice(
+  menu: ModelMenu,
+  provider: ProviderId,
+  validate: ReturnType<typeof useValidateKey>,
+): ReactNode {
+  const name = providerLabel(provider);
+  const key = menu.key;
+  const said =
+    menu.kind === 'free' ? (
+      menu.why === 'no_list' ? (
+        'The name could not be checked: this endpoint gives no model list.'
+      ) : (
+        'The name could not be checked: the key was not checked at this endpoint yet.'
+      )
+    ) : menu.kind === 'none' ? (
+      menu.why === 'no_key' ? (
+        <>
+          No {name} key, so no models are listed. Add one in {toKeys}.
+        </>
+      ) : menu.why === 'failed' ? (
+        <>
+          The {name} key in use failed its check, so it lists no models. See {toKeys}.
+        </>
+      ) : (
+        `The ${name} key in use has no model list.`
+      )
+    ) : null;
+  const stale = menu.stale && key !== null;
+  if (said === null && !stale) return null;
+  return (
+    <span className="grid gap-1">
+      {said === null ? null : <span>{said}</span>}
+      {stale ? (
+        <span className="flex flex-wrap items-center gap-2">
+          The key changed since its models were listed, or they never were.
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            aria-label={`Validate the ${name} key`}
+            disabled={validate.isPending}
+            onClick={() => validate.mutate(key.id)}
+          >
+            {validate.isPending ? 'Checking...' : 'Validate'}
+          </Button>
+        </span>
+      ) : null}
+    </span>
   );
 }
 
